@@ -1,0 +1,109 @@
+# Trilium-native test set: 5 blocks of 20 lines. Write block N in a handwriting note titled
+# hwr-set-0N, one line per row, in this order. Lines starting with '#' are not written.
+# Written for this project (no third-party text); mixes note-taking words, names, numbers,
+# dates, punctuation and capitals so search terms of every kind appear.
+## block 1
+Call the dentist on Monday morning
+Buy milk, eggs, bread and coffee
+Meeting with Priya at 3:30 pm
+The quick brown fox jumps over the lazy dog
+Renew passport before 12 March
+Ideas for the garden: tomatoes, basil
+Read chapter 4 of the networking book
+Backup laptop to the external drive
+Ask Tom about the budget spreadsheet
+Flight AC 857 leaves at 21:45
+Water the plants every Thursday
+Fix the leaking tap in the kitchen
+Birthday gift for Mum: a blue scarf
+Pay the electricity bill (due Friday)
+Sketch the new logo with three colours
+Book a table for six at Luigi's
+Return library books by the 20th
+Try the lentil soup recipe again
+Password manager: update old logins
+Plan the hiking trip to Joffre Lakes
+## block 2
+Project kickoff notes, version 2
+Goals: faster search and fewer bugs
+Database migration on 2027-01-15
+Who owns the onboarding checklist?
+Server costs went up 18% last month
+Draft the release notes for v1.4
+Customer asked for dark mode support
+Review pull request #482 tomorrow
+Latency target is under 200 ms
+Sync with design on the icon set
+Write unit tests for the parser
+Interview candidate: Sam Okafor
+Questions to ask the vendor
+Risks: data loss, scope creep
+Next steps are listed on page 3
+Retro: what went well this sprint?
+Budget approved for two new laptops
+Move standup to 9:15 on Tuesdays
+Email the slides to the whole team
+Deadline moved to the end of June
+## block 3
+Photosynthesis turns light into sugar
+The mitochondria make energy
+Newton's second law: F = m a
+Paris is the capital of France
+Water boils at 100 degrees Celsius
+Mount Robson is 3954 metres high
+The French Revolution began in 1789
+Shakespeare wrote Hamlet and Macbeth
+DNA has four bases: A, C, G and T
+Vancouver gets a lot of rain in winter
+A haiku has seventeen syllables
+The heart has four chambers
+Jupiter is the largest planet
+Light travels fast, sound is slower
+Volcanoes form where plates meet
+Prime numbers: 2, 3, 5, 7, 11, 13
+The Pacific is the deepest ocean
+Bees dance to share where food is
+Owls can turn their heads very far
+Glaciers carve wide U-shaped valleys
+## block 4
+Dear Alex, thanks for the lovely dinner
+I loved the walk along the seawall
+Remember to bring the camping stove
+See you at the station at noon
+Let's meet halfway, maybe in Hope?
+The kids want pancakes on Sunday
+Grandpa's stories are always funny
+Can you lend me your bike pump?
+Happy anniversary to both of you!
+Don't forget the umbrella today
+We saw three eagles near the river
+Pick up the dry cleaning after work
+That film was much better than the book
+Text me when you land safely
+The cat knocked my mug off the desk
+I'm learning to play the ukulele
+Our neighbours have a new puppy
+The bakery opens early on Saturdays
+Breakfast: oats, banana and honey
+It snowed on the mountains last night
+## block 5
+Total: 4 x 12.50 = 50.00 dollars
+Room 214, second floor, east wing
+Phone the bank about the new card
+Order 3 boxes of A4 paper
+Bus 99 B-Line every 6 minutes
+Read pages 120 to 156 tonight
+Temperature dropped to -7 overnight
+Score was 3-2 after extra time
+Run 5 km in under 28 minutes
+Recipe: 250 g flour, 2 eggs, 1 cup milk
+Mortgage rate fixed for 5 years
+Exam on 14 May, 9:00 to 11:30
+Wi-Fi name: Studio-5G (ask for key)
+Parcel tracking number is on the receipt
+Flat 7, 1180 Oak Street, Vancouver
+Trip costs: hotel 640, food 300
+Version 3.2.1 fixes the crash
+Wake up at 6:45, gym at 7:15
+Chapter 9, question 17 (b)
+Inventory: 48 chairs, 12 tables

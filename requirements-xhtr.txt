@@ -1,0 +1,13 @@
+# Optional baseline: Xournal++ handwriting recognition (github.com/PellelNitram/xournalpp_htr).
+# GPL-2.0, NOT part of this repository: installed separately, never bundled or copied.
+# Its OWN virtual environment, on Python 3.11 or 3.12 (v0.30.0):
+#   python3.12 -m venv .venv-xhtr && .venv-xhtr/bin/pip install -r requirements-xhtr.txt
+# Why a separate one: xournalpp_htr needs pyctcdecode, and every pyctcdecode release requires numpy<2,
+# while requirements.txt pins numpy 2.3.5 (needed by onnx 1.23.2 on Python 3.13+). numpy 1.26.4, the
+# version xournalpp_htr's own uv.lock uses, has wheels up to Python 3.12 only. `run` finds .venv-xhtr
+# by itself (or pass --xhtr-python PATH) and runs only the xournalpp-htr steps with it.
+# Pinned to the commit the adapter (trilium_hwr/baselines.py, XournalppHtrLine) was written against.
+# Its models download from huggingface.co on first use.
+pillow==11.3.0
+numpy==1.26.4
+xournalpp_htr @ git+https://github.com/PellelNitram/xournalpp_htr@7af32121f9f1f9a93835c6662e3daa7ecafb1760

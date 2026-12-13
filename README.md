@@ -1,0 +1,392 @@
+# trilium-handwriting-search
+
+Research and prototype for making Trilium's handwriting notes searchable: recognise the ink
+into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
+hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
+
+Status: v0.31.1 — reader for Trilium's saved ink format, line grouping, rendering, IAM-OnDB
+adapter (writer-independent splits), a BRUSH reader (a second, held-out test set; v0.22.0), Trilium export reader, the Trilium-native test set
+(sentence list + checker), the eval harness with two Tesseract baselines (the engine behind
+Trilium's OCR: each line on its own, or each whole form/note at once) and the handwriting
+recognition that ships for Xournal++ (`xournalpp-htr`, optional), the model-independent training plumbing (stroke
+features, CTC alphabet, batching), whole-note recognition (`recognise`: the text a note would
+get), a shell for any ONNX CTC recogniser with a size + CPU-latency benchmark (`bench`), the
+training loop around any CTC model module (`train`), and a synthetic ink generator (`synth`:
+single-stroke font text shaped like IAM-OnDB, so the whole pipeline runs without the real data),
+a check that the exported model gives the same scores in JavaScript (`js-fixture` + `js/ort-check.mjs`: onnxruntime-node, which Trilium's Node server would load, and onnxruntime-web; v0.23.0), a check of what onnxruntime-node would add to a Trilium build once trimmed to one platform, and that the trimmed copy still runs the model (`js/bundle-check.mjs`, v0.25.0),
+a pre-flight check of the computer and the data (`doctor`), a one-minute check that training works on the Mac's GPU with the CPU's numbers and how long an epoch takes (`device-check`, v0.28.0; training itself ~7.7x faster on the CPU since v0.28.0, same numbers), the whole Mac session as one resumable command with one summary to paste back (`run`, v0.26.0; training resumes from its last finished epoch, `train --resume`, v0.27.0), optional training-time augmentation (`train --augment`, off by default, ranges settable with `--aug-*`) with a picture preview of it (`features-check --augment-preview`), and scoring (`score.py`, pair-coded: strict CER/WER and a per-note search hit-rate).
+The recogniser (`trilium_hwr/model.py`, new in v0.16.0): a bidirectional LSTM over the pen
+movements, trained with CTC (design and reasons:
+see the module docstring). It has only been trained on synthetic font ink as a pipeline check;
+no model has been trained on real handwriting yet, and there are no results yet.
+
+## Layout
+- `trilium_hwr/ink.py` — parse a handwriting note's saved JSON into strokes (port of Trilium's
+  `decodePoints`; checked against a note made by Trilium's own encoder).
+- `trilium_hwr/lines.py` — group strokes into text lines.
+- `trilium_hwr/render.py` — draw strokes as an image.
+- `trilium_hwr/score.py` — strict CER / WER, corpus CER and the search hit-rate (pair-coded).
+- `trilium_hwr/iamondb.py` — IAM-OnDB lines -> strokes + labels (timing dropped), official
+  task lists or a writer map for writer-independent splits.
+- `trilium_hwr/brush.py` — BRUSH (Brown University stylus handwriting, 170 writers) -> strokes +
+  sentences, read with an unpickler that only accepts NumPy arrays: a second, held-out test set,
+  never used for training.
+- `trilium_hwr/trilium_export.py` — handwriting notes out of a Trilium export zip.
+- `trilium_hwr/native.py`, `native_sentences.txt`, `docs/native-set.md` — the Trilium-native
+  test set: 100 lines written in Trilium, paired with their sentences.
+- `trilium_hwr/baselines.py` — baseline recognisers (`tesseract-line`, `tesseract-page`,
+  `xournalpp-htr`).
+- `trilium_hwr/evaluate.py` — run a recogniser over a test set, save every hypothesis, score.
+- `trilium_hwr/features.py` — strokes -> (dx, dy, pen-up) rows, resampled by distance, size-normalised.
+- `trilium_hwr/charset.py` — the CTC alphabet (blank = 0) and greedy decoding.
+- `trilium_hwr/dataset.py` — lines -> examples, padded batches grouped by length.
+- `trilium_hwr/recognise.py` — a whole note -> its lines -> the text that would be stored for search.
+- `trilium_hwr/onnx_model.py` — run any CTC recogniser exported to ONNX (contract in the file),
+  int8 quantisation (constant-folded first, so the LSTM weights really become int8: ~4.3 MB fp32
+  -> ~1.0 MB int8 for the recogniser), size + latency benchmark.
+- `trilium_hwr/jscheck.py`, `js/ort-check.mjs`, `js/package.json` — does the exported model give
+  the same scores in onnxruntime-node and onnxruntime-web as in Python? (fixtures written in
+  Python, compared in Node; no feature extraction or decoding in JavaScript).
+- `js/bundle-check.mjs` — onnxruntime-node trimmed to one platform: bytes kept per platform, and
+  the trimmed copy loaded on its own (optionally beside sherpa-onnx-node) against Python's scores.
+- `trilium_hwr/train.py` — training loop for any CTC model module (contract in the file): CTC
+  loss, best epoch on a validation list, early stopping, checkpoint, ONNX export.
+- `trilium_hwr/model.py` — the recogniser: conv (stride 2) -> 3 x BiLSTM 128 -> CTC, ~1.0 M
+  parameters; `build_stride4` is the same model at frame stride 4 (v0.29.0, the candidate for the
+  val1 comparison); `build_small` / `build_small_stride4` (2 x 64) for quick CPU checks. The BiLSTM runs on padded batches with
+  fused LSTM kernels (v0.28.0), not packed sequences.
+- `trilium_hwr/devicecheck.py` — `device-check`: training works on this device (mps/cpu), gives the
+  CPU's numbers, and how long an epoch will take.
+- `trilium_hwr/augment.py` — optional training-time augmentation: random slant, sideways stretch
+  and small rotation, applied to the (dx, dy) movements of training lines only.
+- `trilium_hwr/doctor.py` — `doctor`: checks the computer and the data before a real run.
+- `trilium_hwr/macrun.py` — `run`: the whole Mac session as one resumable command, one
+  `SUMMARY.txt` to paste back.
+- `trilium_hwr/synthetic.py` — synthetic ink from Hershey single-stroke fonts (pipeline proof and
+  training data we own; never a test set).
+
+## Check this computer first
+    python -m trilium_hwr doctor --iamondb ./data/iamondb --splits ./data/iamondb
+
+Reads only (no network, nothing written). One line per check, OK / MISSING / NOTE, with a fix for
+each problem: Python (3.11+: the pinned numpy, onnxruntime and torch have no wheels for 3.10) and packages,
+on a Mac whether the pinned torch and onnxruntime can install at all (their Mac wheels need Apple silicon
+and macOS 14+; checked on PyPI 2026-12-11; v0.30.0), PyTorch's Apple-silicon (MPS) support, Tesseract and its English
+data, xournalpp_htr (installed at the pinned commit?) and whether its models are already in the
+Hugging Face cache, whether IAM-OnDB is unpacked where the reader looks, and whether the task lists
+are there under the names the reader expects (and which similar `.txt` files are, if not), and
+Node 18+ with `js/node_modules` for the optional JavaScript-runtime check (v0.24.0; only ever OK or
+NOTE, it never changes the exit code). The last line says which commands are ready. Add `--native hwr-set.zip` to check the Trilium-native set,
+`--brush ./data/brush` to check the BRUSH download (a few files load through the safe reader), and `--init models/synth` to check a run you mean to fine-tune from (`train --init`): its files are
+there and its checkpoint fits the model (loaded on the CPU, the same check `train --init` makes, so a
+wrong folder or another `--model-module` shows up before IAM-OnDB loads). Since v0.20.0 every
+`train` run records its `--model-module`, `--init` and version in `config.json`.
+
+## The whole Mac session in one command (v0.26.0; final flags v0.31.1)
+    python -m trilium_hwr run --iamondb ./data/iamondb --stride4 --dry-run   # the steps, and what would be skipped
+    python -m trilium_hwr run --iamondb ./data/iamondb --stride4             # then the real thing (hours: training)
+
+The flags are final (2026-12-11; they can
+reverse them): `--stride4` yes, `--pretrain` no. Why: stride 2 vs 4 scored on the same val1 lines is a
+fair, cheap speed/accuracy trade-off (one extra training, last, optional, ~45% of the main training's
+time by the cloud ratio); synthetic pre-training is unproven on real ink and would stretch the one Mac
+session. If the session also has BRUSH: add `--brush ./data/brush` (a held-out test set only).
+
+`run` (trilium_hwr/macrun.py) runs the commands of this README in order, each as its own process:
+`doctor`, `iamondb-check` (with `--writers` when `original-xml-part/` is inside the data folder),
+`features-check`, `device-check` (v0.28.0, below), both Tesseract baselines, xournalpp-htr (20 lines with `--xhtr-exact`, the same
+20 with our loop, a parity check that the two give identical hypotheses, then the full test part),
+`train`, `eval` of the trained model, `bench --int8`, `eval` of the int8 file, then `js-fixture`,
+`ort-check.mjs` and `bundle-check.mjs` on the trained model. `--brush ./data/brush` adds the BRUSH
+held-out steps; `--pretrain` adds the synthetic pre-train pair before `train` (synth 100 x 200,
+train on it, `doctor --init`, then `train --init`); it is off by default. `--stride4` (v0.29.0, off by
+default, not combined with `--pretrain`) adds, at the very end, a second training of the same recogniser
+at frame stride 4 (`build_stride4`, same data, device and epochs) and scores both trained models with
+`eval --part val1`, so stride 2 vs 4 is chosen on val1 on the same lines (below). `--device auto` picks
+`mps` when PyTorch can use it. The xournalpp-htr steps run with `.venv-xhtr/bin/python` when that
+environment exists (or `--xhtr-python PATH`; below), everything else with the Python that started `run`.
+
+Everything lands in `--out` (default `runs/mac1`): `logs/NN-<step>.log` with each step's full output,
+`results/*.jsonl`, `models/run1/`, `state.json`, and `SUMMARY.txt`. A required step that fails stops
+the run; fix what its log says and run the same command with `--resume` (finished steps are kept;
+resuming with other data, model module, epochs or device is refused so two runs never mix). Since
+v0.27.0 a stop inside training (a crash, a closed lid, Ctrl-C) costs at most one epoch: `train` saves
+`last.pt` after every epoch, and `run --resume` passes `train --resume`, which continues from it. The
+optional steps (xournalpp-htr, the JavaScript checks, BRUSH) are skipped with the reason when their
+tool isn't installed and never stop the run. `SUMMARY.txt` is the one block to paste back: each
+step's status and time, the results at a glance (re-read from the saved hypotheses with `eval`'s own
+scorer), and each step's printed summary (`train` shows its own lines; PyTorch's export warnings stay
+in the log). An `eval` in which every line failed before recognition (a model that couldn't download,
+a broken install) prints NOT SCORED with the first error and exits 1, so `run` marks it failed; it is
+never shown as a CER of 1.0 (v0.30.0). A data folder made by `synth` is stamped SYNTHETIC: a pipeline check, never a result.
+`run` only runs the existing commands with the flags this README gives them; it scores nothing itself.
+
+## Training speed, and does the Mac's GPU train it right? (v0.28.0)
+    python -m trilium_hwr device-check --iamondb ./data/iamondb --device auto     # ~1 min; `run` does it as step 4
+
+Until v0.27.0 the BiLSTM ran on packed sequences (`pack_padded_sequence`). In PyTorch 2.15 the packed
+LSTM has no fused kernel on the CPU or on Apple's GPU (aten/src/ATen/native/RNN.cpp: only cuDNN and
+MIOpen handle packed input; everything else steps through time one small op at a time). Since v0.28.0
+`model.py` runs each direction of each layer as its own fused one-layer LSTM call on the padded batch,
+with the backward direction reading each line reversed within its own length, so padding never
+reaches a real frame. Same weights file, same exported model, same numbers to fp32 rounding
+(tests/test_model.py checks outputs and every gradient against the packed path). Measured on the
+2-thread cloud box, full recogniser, real `train`, 200 synthetic lines: 6.0 s per epoch vs 46.2 s with
+packing (7.7x); one batch of 32 lines of 760-960 points, forward + backward + Adam: 1.15 s vs 8.8 s.
+
+`device-check` answers the Mac questions before training starts: (1) one batch on the device (fast
+path) against a CPU copy on the old packed path, same weights, dropout off — the CTC loss and every
+gradient must agree (loss within 1e-3, gradients within 1e-2 relative), else it stops and says to train
+with `--device cpu`; an operation missing on the device is reported the same way; (2) seconds per
+training step on the device; (3) with `--iamondb`, an estimate of one epoch's training time over the
+real length-grouped batches (plus a validation pass per epoch). `--with-packed` also times the old
+path. Without `--iamondb` it uses random lines of assumed IAM-OnDB-like length and says so.
+
+## Resume training after a stop (v0.27.0)
+    python -m trilium_hwr train --iamondb ./data/iamondb --splits ./data/iamondb --out models/run1 --device mps --resume
+
+After every epoch `train` writes `last.pt` beside `best.pt` (model, Adam state, early-stopping
+counters, the per-epoch history and the random states; written to a temporary file and renamed, so a
+crash while saving leaves the previous epoch's file). `--resume` continues from it: the finished
+epochs are not trained again, `train-log.jsonl` is rewritten to match, and on the same device the
+weights come out identical to an uninterrupted run (tests/test_train.py checks this on the CPU). It
+refuses a `last.pt` from another run (other data, alphabet, settings, `--model-module` or `--init`),
+naming what differs; `--epochs` may be raised to extend a run. Without `last.pt` it starts from
+epoch 1 and says so.
+
+## Data checks
+    python -m trilium_hwr iamondb-check --root ./data/iamondb --splits ./data/iamondb --writers ./data/iamondb/original-xml-part --render 3
+    python -m trilium_hwr native-check hwr-set.zip
+    python -m trilium_hwr features-check --iamondb ./data/iamondb --splits ./data/iamondb --part train
+
+`iamondb-check` (v0.21.0) also prints: how many forms have exactly as many CSR label lines as
+line-stroke files (labels are paired with stroke files by position, so a form that differs is
+where a wrong label could hide); our line count per part next to the published one (Carbune et al.
+2020: 5,363 / 1,438 / 1,518 / 3,859; the download page also gives 3,859 for the test set); and,
+with `--writers` pointing at the unpacked `original-xml-part.tar.gz`, whether any writer appears
+in two parts. The task lists are the "IAM-OnDB-t1" set descriptors (`trainset.txt`,
+`testset_v.txt`, `testset_t.txt`, `testset_f.txt`, one form id per line), offered with the task
+on the download page rather than in the main file list.
+
+### BRUSH: a second, held-out test set (optional, v0.22.0)
+IAM-OnDB's test writers are new people, but on the same whiteboard pen with the same kind of text.
+BRUSH (Kotani, Tellex, Tompkin, ECCV 2020; github.com/brownvc/decoupled-style-descriptors) is
+27,649 lines by 170 other writers, written with a stylus on a tablet - closer to a Trilium user.
+It is only ever a test set here: `train` has no `--brush` flag. Licence: non-commercial research
+only (cite the paper); download the 566.6 MB zip from the link in their README and unzip it to
+`./data/brush` (so that `./data/brush/BRUSH/<writer>/<drawing>` exists). Its files are Python
+pickles; `brush.py` reads them with an unpickler that refuses anything but NumPy arrays.
+
+    python -m trilium_hwr brush-check --root ./data/brush --charset models/run1/model.charset.json --render 3
+    python -m trilium_hwr eval --model models/run1/model.onnx --brush ./data/brush
+    python -m trilium_hwr eval --baseline tesseract-line --brush ./data/brush
+
+`brush-check` prints drawings and writers (published: 27,649 by 170), unreadable files with the
+reason, writing direction, where the ink sits in the 120 x 748 px box, whether every label array
+matches its sentence, and (with `--charset`) how many reference characters the model's alphabet
+can never output (BRUSH includes random symbol strings). Each drawing is one sentence and its own
+search document for the hit-rate. A model eval prints the same out-of-alphabet share on every set.
+The BRUSH authors' own code (`helper.py` at 5eeaec0) leaves 17 drawings out, without saying why
+(v0.31.0). We keep them: the full set is the pre-registered number. `brush-check` names the ones
+it finds, and a BRUSH eval prints, on a line starting "beside it", the score without them, never
+instead of the full one. If the two differ by much, those drawings are worth a look.
+
+## Run the eval
+Needs the `tesseract` program (macOS: `brew install tesseract`).
+
+    python -m trilium_hwr eval --baseline tesseract-line --iamondb ./data/iamondb --splits ./data/iamondb --part test
+    python -m trilium_hwr eval --baseline tesseract-line --native hwr-set.zip
+    python -m trilium_hwr eval --baseline tesseract-page --iamondb ./data/iamondb --splits ./data/iamondb --part test
+    python -m trilium_hwr rescore results/tesseract-line-iamondb-test.jsonl
+
+### The Xournal++ baseline (optional)
+Xournal++ has a maintained handwriting-recognition project
+(github.com/PellelNitram/xournalpp_htr): a stroke-based word detector plus a word recogniser
+(SimpleHTR retrained on IAM-OnDB ink), all ONNX. It is the closest shipped competitor, so it is
+the bar to clear. It is GPL-2.0 and not part of this repository; install it yourself, in its own
+virtual environment on Python 3.11 or 3.12 (v0.30.0):
+
+    python3.12 -m venv .venv-xhtr && .venv-xhtr/bin/pip install -r requirements-xhtr.txt   # pinned commit
+    .venv-xhtr/bin/python -m trilium_hwr doctor        # checks it there; models download from huggingface.co
+    .venv-xhtr/bin/python -m trilium_hwr eval --baseline xournalpp-htr --native hwr-set.zip
+    .venv-xhtr/bin/python -m trilium_hwr eval --baseline xournalpp-htr --iamondb ./data/iamondb --splits ./data/iamondb --part test
+
+Why its own environment: xournalpp_htr needs pyctcdecode, and every pyctcdecode release requires
+numpy<2, while requirements.txt pins numpy 2.3.5 (onnx 1.23.2 needs numpy 2 on Python 3.13+). In one
+environment `pip install -r requirements-xhtr.txt` ends in ResolutionImpossible (checked 2026-12-11).
+numpy 1.26.4 (what xournalpp_htr's own uv.lock uses) has wheels up to Python 3.12 only, hence 3.11/3.12.
+Our package runs there too (its tests pass under numpy 1.26.4; only train/bench need the main
+environment). `run` finds `.venv-xhtr` in the current folder by itself (or `--xhtr-python PATH`) and
+runs just the xournalpp-htr steps with that Python.
+
+Each line is scaled to 28 pt (`--xhtr-line-pt`) and read with their default stroke pipeline
+(online word detector, SimpleHTR-OnDB, beam search towards their word list); words come back
+left to right. `--xhtr-exact` runs their own `compute_predictions` per line instead (slower, same
+models) as a check that our loop matches theirs. Their models were trained on IAM-OnDB, all
+writers, so their IAM-OnDB numbers are not a held-out test (every summary says so); the
+Trilium-native set is the fair comparison.
+
+Their models download from huggingface.co (revision main, which can change). After each run the
+summary lists the model files that were used, one `model file:` line each (repo, commit of the
+cached copy, SHA-256), and the results file keeps them, so two runs (e.g. the `--xhtr-exact` parity
+check and the full run) can be checked to have used the same models.
+
+`tesseract-line` reads one cut-out line at a time (generous to Tesseract: we did the line
+finding). `tesseract-page` draws every line of a form/note into one page and lets Tesseract find
+the lines itself, closer to pointing an OCR at a whole note; it is scored per page, and its
+search hit-rate is directly comparable with a line recogniser's.
+
+Each run saves every line's output under `results/` and prints a short summary (what ran, data,
+counts, latency, strict CER/WER, and the search hit-rate: per IAM-OnDB form or Trilium note, the
+share of its distinct words of 4+ letters that appear in its recognised text).
+
+## Recognise notes, benchmark a model
+    python -m trilium_hwr recognise my-export.zip                 # Tesseract baseline
+    python -m trilium_hwr recognise my-export.zip --model m.onnx  # an ONNX model (+ m.charset.json)
+    python -m trilium_hwr bench m.onnx --int8                     # needs requirements-onnx.txt
+
+### Does it run in JavaScript? (v0.23.0)
+Trilium's OCR runs in its Node server, so a shipped model would load through onnxruntime-node
+(a browser or the standalone build would need onnxruntime-web, WebAssembly). Every eval number
+comes from Python's onnxruntime, so this checks the same file gives the same answer there:
+
+    python -m trilium_hwr js-fixture models/run1/model.onnx --int8 --out js-check \
+        [--iamondb ./data/iamondb --splits ./data/iamondb --part test --limit 20]   # default: random rows
+    cd js && npm ci && node ort-check.mjs ../js-check      # needs Node 18+; exit 0 = ALL MATCH
+
+For each model (fp32, and the int8 copy with `--int8`) and each runtime it prints MATCH or
+MISMATCH: MATCH means every output has the right shape and no frame's best class differs (greedy
+CTC decoding reads only the best class, so the decoded text is identical; a near-tie in Python's
+scores doesn't count). The largest score difference is printed beside it, with a NOTE if it is
+above `--atol` (default 1e-3). Then the median time per line at 1 thread, and how much each
+runtime adds to `node_modules`. It is a
+check, not Trilium code: features are computed in Python, and nothing here decodes text.
+
+First run (2026-12-11, cloud box: 2 vCPU Xeon 2.1 GHz, Node 22, Python onnxruntime 1.32.0,
+onnxruntime-node/-web 1.31.1; the full-size recogniser exported untrained, since this checks the
+graph and its numbers, not accuracy): fp32 and int8 both load and MATCH in both runtimes (node:
+identical scores; web: max diff 9.5e-7 fp32, 8.9e-4 int8; 0 best-class flips over 7,355 frames
+of 20 synthetic lines and 1,554 frames of random rows, lengths 2-1,600). So the int8 file's
+`DynamicQuantizeLSTM` / `MatMulInteger` operators run in onnxruntime-web too. Median per line at
+~720-760 points (two runs): node 11-13 ms fp32 / 8 ms int8; web 36-39 ms fp32 / 46-49 ms int8
+(int8 is not faster in WebAssembly here). Install size: onnxruntime-node 307.6 MB in `node_modules` because the npm
+package carries every platform (linux/x64 48.1 MB, darwin/arm64 91.0 MB, win32/x64 68.6 MB of
+binaries); onnxruntime-web 150.6 MB, of which the WebAssembly backend loaded only
+`ort-wasm-simd-threaded.wasm` (14.8 MB; seen with strace). These are pipeline facts on synthetic
+or random input, not results.
+
+### How much would it add to a Trilium build? (v0.25.0)
+The onnxruntime-node npm package carries every platform's binaries (307.6 MB). Trilium's desktop
+build already copies native packages one by one and trims them to the target platform
+(`trimBetterSqlite3()`, `copySherpaOnnx()` in apps/desktop/scripts/build.ts), so the question is
+what survives that kind of trim, and whether the trimmed copy still works:
+
+    cd js && npm ci && node bundle-check.mjs ../js-check            # the js-fixture folder from above
+    npm i --no-save sherpa-onnx-node@2.0.3 && node bundle-check.mjs ../js-check --sherpa   # optional
+
+It keeps, per platform, the N-API binding and the one runtime library the binding links
+(Linux `libonnxruntime.so.1`, macOS `libonnxruntime.1.dylib`, Windows `onnxruntime.dll`), plus
+the CommonJS JavaScript (0.1 MB), and prints what that keeps and drops for every platform. Then,
+for the platform it runs on, it copies exactly those files into an empty `node_modules`, loads
+the model from there in a separate Node process and compares every fixture input with Python's
+scores (on Linux it also prints which libonnxruntime file the process mapped). `--sherpa` runs
+it twice more with sherpa-onnx-node (Trilium's meeting transcription, which carries its own
+onnxruntime) loaded before and after ours in the same process. A measurement tool, not Trilium
+code: the build change belongs to the Trilium PR.
+
+First run (2026-12-11, cloud box, linux/x64, onnxruntime-node 1.31.1, sherpa-onnx-node 2.0.3;
+the full-size recogniser exported untrained): kept per platform linux/x64 48.2 MB, linux/arm64
+25.9, darwin/arm64 45.7 (the package holds the same 45.3 MB dylib twice; the binding links one),
+win32/x64 32.2, win32/arm64 33.4 (DirectML.dll and dxcompiler.dll dropped: onnxruntime.dll
+delay-loads DirectML, so CPU sessions shouldn't need them; read from the import tables, UNCHECKED
+on Windows). The linux/x64 trimmed copy (48.2 MB, 32 files) loaded and MATCHED Python bit for bit,
+fp32 and int8, alone and with sherpa-onnx-node loaded before or after (both libraries mapped:
+the sonames differ). The first attempt failed: dropping onnxruntime-common's nested
+`dist/cjs/package.json` makes Node read its CommonJS build as an ES module; the trim keeps every
+package.json now. Pipeline facts, not results.
+
+### Stride 2 or 4? (v0.29.0)
+Stride 4 (conv kernel 9) gives the LSTMs half as many frames as stride 2. Measured on the 2-thread cloud
+box, padded path, `synth --writers 40 --lines-per-writer 50 --seed 0` (1,600 training lines), 2 epochs,
+seconds per epoch including the val1 pass: full recogniser 39.6 / 39.1 s at stride 2 vs 17.8 / 18.9 s at
+stride 4 (~2.2x); small copy 10.7 / 11.3 s vs 5.9 / 5.4 s. Inference (`bench`, 1 thread, same box):
+1.62 / 5.76 / 14.52 ms vs 0.99 / 3.31 / 7.68 ms fp32 at 100 / 400 / 1000 points (int8 1.01 / 3.85 / 10.59
+vs 0.56 / 2.07 / 5.28 ms). Same size on disk (4.27 MB fp32, 1.04 MB int8). On synthetic ink both learned
+about as fast per epoch. Whether stride 4 still reads real handwriting as well is the open question:
+fewer frames per character, and dense lines can become too short for CTC. `run --stride4` answers it on
+val1: `train` leaves out lines too short at its own stride, so its val CER could be on different lines
+for each stride; the two `eval --part val1` steps score every listed line for both models. Pipeline
+facts on synthetic ink, not results.
+
+## Train a model
+Needs PyTorch (`pip install -r requirements-train.txt`). The model is `trilium_hwr/model.py`
+(the default `--model-module trilium_hwr.model:build`); any other factory
+`build(num_classes, num_features)` returning a torch module whose `forward(x, x_len)` gives
+`(log_probs, out_len)` works too (see `trilium_hwr/train.py`).
+
+    python -m trilium_hwr train --iamondb ./data/iamondb --splits ./data/iamondb \
+        --out models/run1 --device mps
+    python -m trilium_hwr eval --model models/run1/model.onnx --iamondb ./data/iamondb --splits ./data/iamondb --part test
+
+Adam, learning rate 3e-3 (`--lr`; 1e-3 before v0.18.0), gradients clipped at 5.0, batches of 32;
+stops after 10 epochs without a better val1 CER (`--patience`; 5 before v0.18.0).
+The best epoch is chosen on IAM-OnDB's validation list (`val1`), never on the test list.
+The model is exported with PyTorch's torch.export-based ONNX exporter (needs `onnxscript`, in
+requirements-train.txt; opset 18), sequence length dynamic, as one self-contained `.onnx` file.
+
+`--augment` (off by default) gives each training line a random slant (shear +/-0.2), sideways
+stretch (+/-15%) and small rotation (+/-0.05 rad), applied as one 2x2 matrix to the line's
+(dx, dy) movements; pen lifts, validation and test lines are never changed. Whether to use it and
+with which ranges is part of the model design (see `trilium_hwr/augment.py`). Other ranges:
+`--aug-slant`, `--aug-stretch` (below 1), `--aug-rotate` (radians) and `--aug-jitter`, each 0 or
+more and only together with `--augment` (a range flag without it is refused, not ignored).
+
+To see what the ranges do before choosing them, draw a few real lines next to augmented versions:
+
+    python -m trilium_hwr features-check --iamondb ./data/iamondb --splits ./data/iamondb --part train \
+        --augment-preview 6 --preview-out ./augment-preview          # add --slant 0.3 etc. to try other ranges
+
+Each PNG holds one line as the model sees it, then the augmented versions; `preview.txt` lists the
+slant, stretch and rotation drawn for each row. The preview draws exactly what training would.
+Then train with the same numbers (the preview prints the matching flags):
+
+    python -m trilium_hwr train --iamondb ./data/iamondb --splits ./data/iamondb \
+        --out models/run2 --augment --aug-slant 0.3 --aug-stretch 0.15 --aug-rotate 0.05
+
+Pre-train on synthetic ink, then fine-tune on IAM-OnDB (`--init`, since v0.19.0). `--init` takes
+the `--out` folder of an earlier `train` run (its `best.pt` and `model.charset.json`) and starts
+from those weights. The architecture must be the same (the same `--model-module`; anything else is
+refused, naming the first weight that doesn't fit). The two alphabets may differ: the output layer
+is copied row by row by character, so a letter keeps what it learned wherever it sits in the new
+alphabet; letters the checkpoint never saw start fresh. Whether pre-training helps is decided on
+`val1` (train once with and once without):
+
+    python -m trilium_hwr synth --out ./data/synth --writers 100 --lines-per-writer 200   # 20,000 lines; 100 writers is the most synth makes
+    python -m trilium_hwr train --iamondb ./data/synth --splits ./data/synth --out models/synth --device mps
+    python -m trilium_hwr doctor --init models/synth          # the checkpoint fits the model?
+    python -m trilium_hwr train --iamondb ./data/iamondb --splits ./data/iamondb \
+        --out models/run1-pre --init models/synth --device mps
+
+## Synthetic ink (no download needed)
+`synth` draws generated text with Hershey single-stroke fonts, one random style per synthetic
+writer (slant, size, spacing, baseline wobble, pen jitter), and writes a folder shaped like
+IAM-OnDB, so every command above runs on it unchanged. It also writes `trilium-notes.zip`, a few
+whole pages laid out like a Trilium export, for `recognise`. Fonts are not handwriting: use it to
+check the pipeline or as extra training data, never as a test set; numbers on it are not results.
+
+    python -m trilium_hwr synth --out ./data/synth --writers 40 --lines-per-writer 50
+    python -m trilium_hwr train --iamondb ./data/synth --splits ./data/synth --out models/synth1
+    python -m trilium_hwr recognise ./data/synth/trilium-notes.zip
+
+Hershey fonts via the Hershey-Fonts package (MIT). The Hershey Fonts were originally created by
+Dr. A. V. Hershey while working at the U. S. National Bureau of Standards.
+
+## Run the tests
+    python -m venv .venv && . .venv/bin/activate
+    pip install -r requirements-dev.txt
+    python -m pytest -q          # the training tests also need: pip install -r requirements-train.txt
+    (cd js && npm ci)            # optional: then the JavaScript-runtime tests run too (need Node 18+)
+    (cd js && npm i --no-save sherpa-onnx-node@2.0.3)   # optional: the test with sherpa-onnx-node in the same process
+
+## Licence
+MIT (this repository). Trilium itself is AGPL-3.0; code proposed upstream will follow its licence.

@@ -1,0 +1,5 @@
+-r requirements.txt
+-r requirements-onnx.txt
+Hershey-Fonts==2.1.0
+torch==2.15.0
+onnxscript==0.7.2

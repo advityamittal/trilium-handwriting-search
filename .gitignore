@@ -1,0 +1,13 @@
+.venv/
+.venv-xhtr/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+cache/
+models/
+*.onnx
+results/
+js/node_modules/
+js-check/
+runs/

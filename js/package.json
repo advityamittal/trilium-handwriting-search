@@ -1,0 +1,14 @@
+{
+  "name": "trilium-hwr-ort-check",
+  "version": "0.25.0",
+  "private": true,
+  "description": "Checks that the exported recogniser gives the same scores in onnxruntime-node and onnxruntime-web as in Python (python -m trilium_hwr js-fixture, then node ort-check.mjs), and what a platform-trimmed onnxruntime-node adds to a build (node bundle-check.mjs).",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": { "check": "node ort-check.mjs ../js-check", "bundle": "node bundle-check.mjs ../js-check" },
+  "dependencies": {
+    "onnxruntime-node": "1.31.1",
+    "onnxruntime-web": "1.31.1"
+  }
+}

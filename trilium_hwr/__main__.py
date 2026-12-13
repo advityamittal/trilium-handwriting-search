@@ -1,0 +1,698 @@
+"""Command line: data checks that run where the data is (the author's computer for IAM-OnDB).
+
+  python -m trilium_hwr iamondb-check --root ./data/iamondb [--splits DIR [--writers DIR]] [--render 3 --out ./renders]
+  python -m trilium_hwr native-check export.zip
+  python -m trilium_hwr brush-check --root ./data/brush [--charset models/run1/model.charset.json] [--render 3]
+  python -m trilium_hwr eval --baseline tesseract-line --iamondb ./data/iamondb --splits DIR --part test
+  python -m trilium_hwr eval --baseline tesseract-line --native hwr-set.zip
+  python -m trilium_hwr eval --baseline tesseract-page --iamondb ./data/iamondb --splits DIR --part test
+  .venv-xhtr/bin/python -m trilium_hwr eval --baseline xournalpp-htr --native hwr-set.zip   (own environment: requirements-xhtr.txt)
+  python -m trilium_hwr eval --model models/run1/model.onnx --brush ./data/brush   (held-out: other writers, stylus tablet)
+  python -m trilium_hwr rescore results/<run>.jsonl
+  python -m trilium_hwr features-check --iamondb ./data/iamondb --splits DIR --part train [--augment-preview 6]
+  python -m trilium_hwr recognise note.json|export.zip [--baseline tesseract-line | --model m.onnx]
+  python -m trilium_hwr bench model.onnx [--int8]
+  python -m trilium_hwr js-fixture model.onnx [--int8] --out js-check [--iamondb DIR --splits DIR --part test]
+      then: cd js && npm ci && node ort-check.mjs ../js-check   (same scores in onnxruntime-node / -web?)
+  python -m trilium_hwr train --iamondb ./data/iamondb --splits DIR [--model-module trilium_hwr.model:build] --out models/run1 [--augment] [--init models/synth] [--resume]
+      [--aug-slant 0.3 --aug-stretch 0.1 --aug-rotate 0.05 --aug-jitter 0]   (ranges picked with --augment-preview)
+  python -m trilium_hwr synth --out ./data/synth --writers 40 --lines-per-writer 50   (font strokes, not handwriting)
+  python -m trilium_hwr doctor [--iamondb ./data/iamondb --splits DIR] [--native hwr-set.zip] [--brush ./data/brush] [--init models/synth]   (check this computer first)
+  python -m trilium_hwr run --iamondb ./data/iamondb [--out runs/mac1] [--brush ./data/brush] [--pretrain | --stride4] [--resume] [--dry-run]
+      (all of the above in SHIP.md's order, one SUMMARY.txt to paste back; trilium_hwr/macrun.py)
+
+Each prints a short, copy-pasteable summary. eval saves every hypothesis first, then prints strict
+CER/WER and the search hit-rate (trilium_hwr/score.py, written on 2026-12-09).
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from pathlib import Path
+
+from . import __version__
+from . import evaluate
+from .augment import AugmentConfig
+from .baselines import RecogniserUnavailable, get_baseline
+from .brush import AUTHORS_EXCLUDED, iter_drawings
+from .iamondb import (PUBLISHED_LINES, assign_by_lists, check_writer_independent, form_alignment,
+                      iter_samples, load_split_lists, read_writer_map)
+from .native import NativeSetMismatch, label_note, load_sentences
+from .render import render_strokes
+from .trilium_export import iter_handwriting_notes
+
+
+def cmd_iamondb_check(args) -> int:
+    skipped: list[str] = []
+    samples = list(iter_samples(Path(args.root), skipped))
+    print(f"trilium_hwr {__version__} iamondb-check root={args.root}")
+    print(f"labelled lines: {len(samples)}  forms: {len({s.form_id for s in samples})}  "
+          f"skipped (no label / no strokes): {len(skipped)}")
+    if samples:
+        chars = sum(len(s.text) for s in samples)
+        pts = sum(len(st.points) for s in samples for st in s.strokes)
+        print(f"characters: {chars}  mean chars/line: {chars / len(samples):.1f}  "
+              f"mean points/line: {pts / len(samples):.0f}")
+        ltr = sum(1 for s in samples if s.strokes[0].bbox()[0] < s.strokes[-1].bbox()[2]) / len(samples)
+        print(f"first stroke left of last stroke: {ltr:.1%} (expect ~100% for left-to-right writing)")
+    checked, misaligned = form_alignment(Path(args.root))
+    print(f"label/stroke alignment: {checked - len(misaligned)}/{checked} forms have as many CSR label "
+          f"lines as line-stroke files" + (f"; differ: {', '.join(misaligned[:8])}"
+                                           + (" ..." if len(misaligned) > 8 else "") if misaligned else ""))
+    if args.splits:
+        parts = load_split_lists(Path(args.splits))
+        counts = Counter(assign_by_lists(s.line_id, parts) or "unlisted" for s in samples)
+        print("split (official lists): " + "  ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+        print("published (Carbune et al. 2020; test also on the download page): " + "  ".join(
+            f"{k}={v}" + ("" if counts.get(k, 0) == v else f" (ours {counts.get(k, 0) - v:+d})")
+            for k, v in PUBLISHED_LINES.items()))
+        if args.writers:
+            writer_of = read_writer_map(Path(args.writers))
+            forms = {s.form_id: assign_by_lists(s.line_id, parts) for s in samples}
+            listed = {f: part for f, part in forms.items() if part}
+            known = {f: part for f, part in listed.items() if f in writer_of}
+            shared = check_writer_independent(known, writer_of)
+            per_part = Counter(part for _, part in {(writer_of[f], part) for f, part in known.items()})
+            print(f"writers: {len(writer_of)} forms mapped from {args.writers}; {len(known)}/{len(listed)} listed forms "
+                  f"have a writer; writers per part: " + "  ".join(f"{k}={per_part[k]}" for k in sorted(per_part)))
+            print("writer-independent: " + ("yes, no writer in two parts" if not shared else
+                                            f"NO, {len(shared)} writers in more than one part: {', '.join(shared[:10])}"))
+    if args.render:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        for s in samples[: args.render]:
+            render_strokes(s.strokes, height=96).save(out / f"{s.line_id}.png")
+            print(f"rendered {s.line_id}.png  label: {s.text}")
+    return 0
+
+
+def cmd_native_check(args) -> int:
+    blocks = load_sentences()
+    notes = iter_handwriting_notes(args.export)
+    print(f"trilium_hwr {__version__} native-check {args.export}: {len(notes)} handwriting notes")
+    ok = bad = 0
+    for note in notes:
+        try:
+            labelled = label_note(note, blocks)
+            ok += len(labelled)
+            print(f"  OK  {note.title}: {len(labelled)} lines")
+        except NativeSetMismatch as e:
+            bad += 1
+            print(f"  ??  {e}")
+    print(f"labelled lines: {ok}  notes needing a look: {bad}")
+    return 0 if bad == 0 else 1
+
+
+def cmd_eval(args) -> int:
+    try:
+        if args.iamondb:
+            if not args.splits:
+                print("--splits is required with --iamondb (official task lists; no random split)")
+                return 2
+            items, data = evaluate.iamondb_items(Path(args.iamondb), Path(args.splits), args.part)
+        elif getattr(args, "brush", None):
+            items, data = evaluate.brush_items(Path(args.brush))
+        else:
+            items, data = evaluate.native_items(Path(args.native))
+    except (evaluate.DataError, FileNotFoundError) as e:
+        print(f"data problem: {e}")
+        return 2
+    if not items:
+        print("no lines to evaluate")
+        return 2
+    items.sort(key=lambda i: i.id)
+    try:
+        rec = _recogniser(args)
+    except (RecogniserUnavailable, FileNotFoundError, ValueError) as e:
+        print(str(e))
+        return 2
+    page = getattr(rec, "unit", "line") == "page"
+    charset = getattr(rec, "charset", None)
+    if args.limit:  # whole forms/notes for a page recogniser, lines otherwise
+        if page:
+            keep = {g for g, _ in evaluate.group_items(items)[: args.limit]}
+            items = [i for i in items if i.group in keep]
+        else:
+            items = items[: args.limit]
+    if charset is not None:  # characters a CTC model can never output count as errors; say how many
+        data = {**data, **alphabet_coverage(charset, [i.text for i in items])}
+    meta = evaluate.new_meta(rec, data, args.jobs, args.limit)
+    results = evaluate.run_pages(rec, items, jobs=args.jobs) if page else evaluate.run(rec, items, jobs=args.jobs)
+    if hasattr(rec, "model_files"):  # after the run: models download on first use
+        meta["models"] = rec.model_files()
+    label = Path(args.model).stem if getattr(args, "model", None) else args.baseline
+    out = Path(args.out) if args.out else Path("results") / (
+        f"{label}-{data['set']}-{data.get('part', 'all')}.jsonl")
+    evaluate.write_results(out, meta, results)
+    print(evaluate.summary(meta, results, str(out)))
+    return 1 if evaluate.all_failed(results) else 0   # v0.30.0: nothing recognised = a failed step, not a score
+
+
+def alphabet_coverage(charset, texts: list[str], top: int = 8) -> dict:
+    """How many reference characters lie outside a model's alphabet (it can never output them)."""
+    total = sum(len(t) for t in texts)
+    outside = Counter(c for t in texts for c in t if c not in charset.chars)
+    n = sum(outside.values())
+    share = n / total if total else 0.0
+    return {"ref_chars_outside_alphabet": f"{n}/{total} ({share:.2%})",
+            "outside_top": "".join(c for c, _ in outside.most_common(top)) or "-"}
+
+
+def cmd_brush_check(args) -> int:
+    """Count and spot-check BRUSH before using it as a held-out test set."""
+    skipped: list[tuple[str, str]] = []
+    drawings = list(iter_drawings(Path(args.root), skipped))
+    print(f"trilium_hwr {__version__} brush-check root={args.root}")
+    writers = Counter(d.writer for d in drawings)
+    print(f"drawings: {len(drawings)}  writers: {len(writers)}  unreadable files: {len(skipped)}"
+          + (f"  (published: 27,649 samples by 170 writers)"))
+    for f, why in skipped[:5]:
+        print(f"  unreadable {f}: {why}")
+    if drawings:
+        chars = sum(len(d.text) for d in drawings)
+        pts = sum(len(s.points) for d in drawings for s in d.strokes)
+        strokes = sum(len(d.strokes) for d in drawings)
+        print(f"characters: {chars}  mean chars/line: {chars / len(drawings):.1f}  mean points/line: "
+              f"{pts / len(drawings):.0f}  mean strokes/line: {strokes / len(drawings):.1f}")
+        ltr = sum(1 for d in drawings if d.strokes[0].bbox()[0] < d.strokes[-1].bbox()[2]) / len(drawings)
+        print(f"first stroke left of last stroke: {ltr:.1%} (expect ~100% for left-to-right writing)")
+        ys = sorted(min(s.bbox()[1] for s in d.strokes) for d in drawings)
+        ye = sorted(max(s.bbox()[3] for s in d.strokes) for d in drawings)
+        print(f"ink top/bottom y, medians: {ys[len(ys) // 2]:.0f} / {ye[len(ye) // 2]:.0f} px "
+              f"(README: a 120 x 748 px box, y down, baseline at 100)")
+        excl = [d.line_id for d in drawings if d.authors_excluded]
+        print(f"on the BRUSH authors' own leave-out list (helper.py, no reason given): {len(excl)} of "
+              f"{len(AUTHORS_EXCLUDED)} found" + (f": {', '.join(excl)}" if excl else "")
+              + "; kept in the full-set score, eval also prints the score without them")
+        noted = Counter(n.split(" ")[0] + " " + n.split(" ")[1] for d in drawings for n in d.notes)
+        print("label checks: " + (", ".join(f"{k}: {v}" for k, v in noted.most_common()) or
+                                  "every label array is N x len(sentence), eos is 0/1"))
+        texts = Counter(d.text for d in drawings)
+        print(f"distinct sentences: {len(texts)}  most repeated: {texts.most_common(1)[0][1]}x")
+        freq = Counter(c for d in drawings for c in d.text)
+        print("characters used: " + "".join(sorted(freq)))
+        if args.charset:
+            from .charset import Charset
+            cs = Charset.from_json(Path(args.charset).read_text(encoding="utf-8"))
+            cov = alphabet_coverage(cs, [d.text for d in drawings])
+            print(f"outside {args.charset}'s alphabet: {cov['ref_chars_outside_alphabet']} of reference "
+                  f"characters; most common: {cov['outside_top']}")
+    if args.render:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        for d in drawings[: args.render]:
+            render_strokes(d.strokes, height=96).save(out / f"{d.line_id}.png")
+            print(f"rendered {d.line_id}.png  label: {d.text}")
+    return 0 if drawings else 1
+
+
+def cmd_features_check(args) -> int:
+    """Feature statistics on real lines: input for the model design (pairing item 2)."""
+    import statistics as st
+
+    from .charset import Charset
+    from .dataset import length_batches, make_examples, padding_share
+    try:
+        if args.iamondb:
+            if not args.splits:
+                print("--splits is required with --iamondb (official task lists; no random split)")
+                return 2
+            items, data = evaluate.iamondb_items(Path(args.iamondb), Path(args.splits), args.part)
+        elif getattr(args, "brush", None):
+            items, data = evaluate.brush_items(Path(args.brush))
+        else:
+            items, data = evaluate.native_items(Path(args.native))
+    except (evaluate.DataError, FileNotFoundError) as e:
+        print(f"data problem: {e}")
+        return 2
+    if not items:
+        print("no lines")
+        return 2
+    lines = [(i.id, i.text, i.strokes) for i in items]
+    charset = Charset.from_texts(t for _, t, _ in lines)
+    print(f"trilium_hwr {__version__} features-check  step={args.step} line-heights")
+    print("data: " + "  ".join(f"{k}={v}" for k, v in data.items()))
+    print(f"lines: {len(lines)}  alphabet: {len(charset.chars)} characters (+ blank)")
+    for stride in (1, 2, 4):
+        examples, skipped = make_examples(lines, charset, step=args.step, frame_stride=stride)
+        if stride == 1:
+            pts = [len(e.x) for e in examples]
+            per_char = [len(e.x) / max(len(e.text), 1) for e in examples]
+            print(f"points per line: median {st.median(pts):.0f}  max {max(pts)}  "
+                  f"points per character: median {st.median(per_char):.1f}")
+            batches = length_batches(pts, 32)
+            print(f"padding in length-grouped batches of 32: {padding_share(examples, batches):.1%}")
+        print(f"frame stride {stride}: {len(skipped)} lines too short for CTC")
+    if args.augment_preview:
+        return _augment_preview(lines, args)
+    return 0
+
+
+def _augment_preview(lines, args) -> int:
+    """Draw the first --preview-lines lines (by id) as the model sees them, each followed by
+    --augment-preview augmented versions, one PNG per line, so the augmentation ranges can be judged
+    by eye before choosing them (pairing item 2). Seeded; the ranges come from the flags."""
+    import re
+
+    from .augment import preview
+    from .features import line_features, reconstruct
+    from .ink import Stroke
+    from .render import render_page
+    cfg = AugmentConfig(slant=args.slant, stretch=args.stretch, rotate=args.rotate, jitter=args.jitter,
+                        seed=args.seed)
+    out = Path(args.preview_out)
+    out.mkdir(parents=True, exist_ok=True)
+    print(f"augment preview: {cfg.describe()}  (training defaults: {AugmentConfig().describe()})")
+    report = [f"trilium_hwr {__version__} augment preview: {cfg.describe()}",
+              "row 1 = the line as the model sees it (resampled, height-normalised); rows 2.. = augmented;",
+              "every row is drawn at the same height, so a rotation shows as a tilt, not as a size change"]
+    made = 0
+    for line_id, text, strokes in sorted(lines, key=lambda l: l[0])[: args.preview_lines]:
+        x = line_features(strokes, step=args.step)
+        if len(x) < 2:
+            continue
+        rows = preview(x, cfg, args.augment_preview, seed=args.seed + made)
+        drawn = [[Stroke(points=[(px, py, 0.5) for px, py in s], width=1.0) for s in reconstruct(r)] for r, _ in rows]
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", line_id) + ".png"
+        render_page(drawn, line_height=72, gap=24, pen_px=2).save(out / name)
+        report.append(f"{name}  label: {text}")
+        for k, (_, p) in enumerate(rows[1:], start=2):
+            report.append(f"  row {k}: slant {p['slant']:+.3f}  stretch {p['stretch']:.3f}  rotate {p['rotate']:+.3f} rad")
+        print(f"wrote {out / name}  ({len(rows)} rows)  label: {text}")
+        made += 1
+    (out / "preview.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
+    print(f"wrote {out / 'preview.txt'} (each row's slant, stretch and rotation)")
+    print(f"to train with these ranges: train ... --augment --aug-slant {cfg.slant} --aug-stretch {cfg.stretch} "
+          f"--aug-rotate {cfg.rotate} --aug-jitter {cfg.jitter}")
+    if not made:
+        print("no line long enough to draw")
+        return 2
+    return 0
+
+
+def _recogniser(args):
+    """--model PATH (an ONNX CTC model) or --baseline NAME."""
+    if getattr(args, "model", None):
+        from .onnx_model import OnnxCtcLine
+        return OnnxCtcLine(args.model)
+    kwargs = {}
+    if args.baseline.startswith("tesseract") and args.tesseract:
+        kwargs = {"binary": args.tesseract}
+    elif args.baseline == "xournalpp-htr":
+        kwargs = {"line_pt": args.xhtr_line_pt, "exact": args.xhtr_exact}
+        if args.xhtr_pipeline:
+            kwargs["pipeline"] = args.xhtr_pipeline
+    return get_baseline(args.baseline, **kwargs)
+
+
+def _add_baseline_flags(p) -> None:
+    from .baselines import XHTR_LINE_PT
+    p.add_argument("--tesseract", help="path to the tesseract binary")
+    p.add_argument("--xhtr-line-pt", type=float, default=XHTR_LINE_PT,
+                   help=f"xournalpp-htr: scale each line to this height in points (default {XHTR_LINE_PT:g})")
+    p.add_argument("--xhtr-exact", action="store_true",
+                   help="xournalpp-htr: run their own compute_predictions per line (slow; same models)")
+    p.add_argument("--xhtr-pipeline", help="xournalpp-htr: another of their pipelines (default: online detector + "
+                                           "SimpleHTR-OnDB + beam search with word list)")
+
+
+def cmd_recognise(args) -> int:
+    """Each handwriting note -> the text that would be stored as its OCR text."""
+    from .ink import InkFormatError
+    from .recognise import format_note, recognise_note
+    try:
+        rec = _recogniser(args)
+        notes = iter_handwriting_notes(args.path)
+    except (RecogniserUnavailable, FileNotFoundError, ValueError, KeyError) as e:
+        print(str(e))
+        return 2
+    print(f"trilium_hwr {__version__} recognise {args.path}: {len(notes)} handwriting note(s)")
+    print(f"recogniser: {rec.describe()}")
+    bad = 0
+    for note in notes:
+        try:
+            print(format_note(recognise_note(note.content, rec, title=note.title)))
+        except InkFormatError as e:
+            bad += 1
+            print(f"== {note.title}: not a readable handwriting note ({e})")
+    if hasattr(rec, "model_files"):
+        from .baselines import format_model_files
+        for line in format_model_files(rec.model_files()):
+            print(line)
+    return 0 if bad == 0 else 1
+
+
+def cmd_bench(args) -> int:
+    """Size and CPU latency of an ONNX recogniser (optionally also its int8 version)."""
+    from .onnx_model import bench, format_bench, quantise_int8
+    lengths = tuple(int(x) for x in args.lengths.split(","))
+    try:
+        result = bench(Path(args.model), lengths, runs=args.runs, threads=args.threads)
+        quantised = None
+        if args.int8:
+            q = Path(args.model).with_name(Path(args.model).stem + ".int8.onnx")
+            quantise_int8(Path(args.model), q)
+            quantised = bench(q, lengths, runs=args.runs, threads=args.threads)
+    except (RecogniserUnavailable, FileNotFoundError) as e:
+        print(str(e))
+        return 2
+    print(f"trilium_hwr {__version__} bench")
+    print(format_bench(result, quantised))
+    return 0
+
+
+AUG_FLAGS = ("slant", "stretch", "rotate", "jitter")
+
+
+def _train_augment(args) -> tuple[AugmentConfig | None, str | None]:
+    """--augment plus optional --aug-slant/--aug-stretch/--aug-rotate/--aug-jitter -> the
+    AugmentConfig training uses (None = off), or a reason to refuse. A range flag without --augment
+    is refused rather than ignored, so a run never silently trains without the ranges asked for."""
+    given = {k: getattr(args, f"aug_{k}") for k in AUG_FLAGS if getattr(args, f"aug_{k}") is not None}
+    if not args.augment:
+        if given:
+            flags = ", ".join(f"--aug-{k}" for k in given)
+            return None, f"use {flags} together with --augment (augmentation is off without it)"
+        return None, None
+    for k, v in given.items():
+        if v < 0:
+            return None, f"--aug-{k} must be 0 or more (it is a +/- range), got {v}"
+    if given.get("stretch", 0.0) >= 1:
+        return None, f"--aug-stretch must be below 1 (the sideways scale is 1 +/- stretch), got {given['stretch']}"
+    return AugmentConfig(seed=args.seed, **given), None
+
+
+def cmd_train(args) -> int:
+    """Train a model (built by --model-module) on IAM-OnDB's train part, pick the best epoch on
+    val1, export ONNX. Runs where the data is (the author's Mac)."""
+    from .charset import Charset
+    from .dataset import make_examples
+    from .train import TrainConfig, _torch, export_onnx, fit, load_factory, load_warm_start
+    augment, problem = _train_augment(args)
+    if problem:
+        print(f"cannot start: {problem}")
+        return 2
+    try:
+        factory = load_factory(args.model_module)
+        train_items, data = evaluate.iamondb_items(Path(args.iamondb), Path(args.splits), "train")
+        val_items, _ = evaluate.iamondb_items(Path(args.iamondb), Path(args.splits), args.val_part)
+    except (ValueError, ImportError, AttributeError, evaluate.DataError, FileNotFoundError) as e:
+        print(f"cannot start: {e}")
+        return 2
+    if not train_items or not val_items:
+        print(f"no labelled lines in the train part ({len(train_items)}) or the {args.val_part} part ({len(val_items)}): "
+              "no usable lines to train or validate on")
+        return 2
+    charset = Charset.from_texts(i.text for i in train_items)
+    _torch().manual_seed(args.seed)  # v0.27.0: --seed also fixes the initial weights (they were unseeded before)
+    model = factory(charset.num_classes, 3)
+    stride = getattr(model, "frame_stride", 1)
+    train, skipped_t = make_examples([(i.id, i.text, i.strokes) for i in train_items], charset, frame_stride=stride)
+    val, skipped_v = make_examples([(i.id, i.text, i.strokes) for i in val_items], charset, frame_stride=stride)
+    print(f"trilium_hwr {__version__} train  model={args.model_module}  frame stride {stride}  "
+          f"parameters {sum(p.numel() for p in model.parameters()):,}")
+    print(f"train lines: {len(train)} (skipped {len(skipped_t)})  {args.val_part} lines: {len(val)} "
+          f"(skipped {len(skipped_v)})  alphabet: {len(charset.chars)} + blank")
+    if not train or not val:
+        print("no usable lines to train or validate on (see the skipped counts above)")
+        return 2
+    if args.init:
+        try:
+            ws = load_warm_start(model, Path(args.init), charset)
+        except (ValueError, FileNotFoundError, RuntimeError) as e:
+            print(f"cannot start: --init {args.init}: {e}")
+            return 2
+        print(f"init from {args.init}: {ws.copied} tensors copied, {ws.remapped} output tensors remapped by character; "
+              f"{ws.carried_chars} of {len(charset.chars)} characters known to the checkpoint"
+              + (f", new: {ws.new_chars!r}" if ws.new_chars else ""))
+    cfg = TrainConfig(epochs=args.epochs, batch_size=args.batch_size, lr=args.lr, patience=args.patience,
+                      seed=args.seed, device=args.device, augment=augment)
+    try:
+        history = fit(model, train, val, charset, Path(args.out), cfg,
+                      meta={"model_module": args.model_module, "init": args.init, "version": __version__},
+                      resume=args.resume)
+    except ValueError as e:
+        if not str(e).startswith("cannot resume"):
+            raise
+        print(e)
+        return 2
+    best = min(history, key=lambda h: h.val_cer if h.val_cer is not None else h.val_loss)
+    path = export_onnx(model, charset, Path(args.out) / "model.onnx")
+    print(f"best epoch {best.epoch} of {len(history)} by {best.selected_by}: val loss {best.val_loss:.4f}"
+          + (f"  val CER {best.val_cer:.4f}" if best.val_cer is not None else ""))
+    print(f"exported {path} ({path.stat().st_size / 1e6:.2f} MB); next: python -m trilium_hwr eval --model {path} ...")
+    return 0
+
+
+def cmd_synth(args) -> int:
+    """Synthetic font-stroke set shaped like IAM-OnDB (+ a Trilium export zip of whole notes)."""
+    from .synthetic import FONTS, make_lines, synth_meta, write_notes_zip, write_set
+    fonts = tuple(f.strip() for f in args.fonts.split(",")) if args.fonts else FONTS
+    out = Path(args.out)
+    try:
+        lines, styles = make_lines(args.writers, args.lines_per_writer, seed=args.seed, fonts=fonts)
+    except (ValueError, ImportError) as e:
+        print(f"cannot start: {e}")
+        return 2
+    if out.exists() and any(out.iterdir()):
+        print(f"{out} is not empty: choose a new folder (a set is never mixed with an older one)")
+        return 2
+    forms = write_set(out, lines, synth_meta(__version__, args.writers, args.lines_per_writer, args.seed, fonts, styles))
+    notes = write_notes_zip(out / "trilium-notes.zip", lines, args.notes) if args.notes else 0
+    print(f"trilium_hwr {__version__} synth -> {out}  SYNTHETIC: Hershey font strokes, not handwriting; never a result")
+    by_font = Counter(s.font for s in styles.values())
+    print(f"writers: {args.writers} (" + ", ".join(f"{f}={n}" for f, n in sorted(by_font.items())) + f")  seed {args.seed}")
+    print(f"lines: {len(lines)}  characters: {sum(len(l.text) for l in lines)}  "
+          f"alphabet: {len({c for l in lines for c in l.text})}  "
+          f"points/line: median {sorted(sum(len(s) for s in l.strokes) for l in lines)[len(lines) // 2]}")
+    parts = Counter(l.part for l in lines)
+    writers = {p: len({l.writer for l in lines if l.part == p}) for p in parts}
+    print("split by writer: " + "  ".join(f"{p}={writers.get(p, 0)} writers/{parts.get(p, 0)} lines/{forms[p]} forms"
+                                         for p in ("train", "val1", "test")))
+    if notes:
+        print(f"notes: {out / 'trilium-notes.zip'} ({notes} whole notes for `recognise`)")
+    print(f"use it like IAM-OnDB: --iamondb {out} --splits {out}")
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    """Check this computer before the first real run: packages, Tesseract, xournalpp_htr and its
+    models, the data folders. Reads only; nothing is downloaded or written."""
+    from .doctor import report, run
+    checks, code = run(args.iamondb, args.splits, args.native, init=args.init, model_module=args.model_module,
+                       brush=args.brush)
+    print(report(checks, args.iamondb, args.native, init=args.init, brush=args.brush))
+    return code
+
+
+def cmd_js_fixture(args) -> int:
+    """Write fixtures for js/ort-check.mjs: the model (and its int8 copy with --int8), line inputs,
+    and the scores Python's onnxruntime gives for them."""
+    from .jscheck import item_inputs, random_inputs, write_fixtures
+    from .onnx_model import quantise_int8
+    model = Path(args.model)
+    if not model.exists():
+        print(f"{model} not found")
+        return 2
+    try:
+        if args.iamondb:
+            items, _ = evaluate.iamondb_items(Path(args.iamondb), Path(args.splits or args.iamondb), args.part)
+            inputs = item_inputs(items, args.limit)
+            source = f"{args.part} part of {args.iamondb} (first {len(inputs)} usable lines)"
+            if not inputs:
+                print(f"no usable lines in the {args.part} part of {args.iamondb}")
+                return 2
+        else:
+            inputs = random_inputs()
+            source = "random feature rows (seed 0), lengths " + ",".join(str(len(x)) for _, x in inputs)
+        models = [model]
+        if args.int8:
+            q = Path(args.out) / (model.stem + ".int8.onnx")
+            Path(args.out).mkdir(parents=True, exist_ok=True)
+            models.append(quantise_int8(model, q))
+        written = write_fixtures(models, inputs, source, Path(args.out))
+    except (RecogniserUnavailable, evaluate.DataError, FileNotFoundError, ValueError) as e:
+        print(f"cannot write fixtures: {e}")
+        return 2
+    print(f"trilium_hwr {__version__} js-fixture: {len(inputs)} inputs ({source})")
+    for w in written:
+        print(f"  {w}")
+    print(f"next: cd js && npm ci && node ort-check.mjs {Path(args.out).resolve()}")
+    return 0
+
+
+def cmd_rescore(args) -> int:
+    meta, results = evaluate.read_results(Path(args.results))
+    print(evaluate.summary(meta, results, args.results))
+    return 0
+
+
+AUG_DEFAULTS = AugmentConfig()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="python -m trilium_hwr")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("iamondb-check", help="count and spot-check IAM-OnDB lines")
+    a.add_argument("--root", required=True)
+    a.add_argument("--splits", help="folder holding the official task lists")
+    a.add_argument("--writers", help="folder of original-xml-part (form -> writer) to check the lists are "
+                                     "writer-independent; needs --splits")
+    a.add_argument("--render", type=int, default=0, help="save this many lines as PNGs")
+    a.add_argument("--out", default="renders")
+    a.set_defaults(func=cmd_iamondb_check)
+    n = sub.add_parser("native-check", help="pair the Trilium-native notes with their sentences")
+    n.add_argument("export", help="Trilium export .zip (or one note's .json)")
+    n.set_defaults(func=cmd_native_check)
+    bc = sub.add_parser("brush-check", help="count and spot-check BRUSH (held-out test set; never trained on)")
+    bc.add_argument("--root", required=True, help="the unzipped BRUSH download (BRUSH/<writer>/<drawing> files)")
+    bc.add_argument("--charset", help="a model's .charset.json: how many reference characters it cannot output")
+    bc.add_argument("--render", type=int, default=0, help="save this many lines as PNGs")
+    bc.add_argument("--out", default="renders")
+    bc.set_defaults(func=cmd_brush_check)
+    e = sub.add_parser("eval", help="run a recogniser over a test set and print the summary")
+    src = e.add_mutually_exclusive_group(required=True)
+    src.add_argument("--iamondb", help="IAM-OnDB root (lineStrokes-all/, ascii-all/)")
+    src.add_argument("--native", help="Trilium export .zip holding the hwr-set-0N notes")
+    src.add_argument("--brush", help="the unzipped BRUSH download: a held-out test set (other writers, stylus tablet)")
+    e.add_argument("--splits", help="folder holding IAM-OnDB's task lists")
+    e.add_argument("--part", default="test", help="which listed part (default: test)")
+    e.add_argument("--baseline", default="tesseract-line",
+                   help="tesseract-line (default; one line at a time), tesseract-page (whole form/note) or "
+                        "xournalpp-htr (Xournal++'s handwriting recognition; in its own environment, see requirements-xhtr.txt)")
+    e.add_argument("--model", help="an ONNX CTC model instead of a baseline (its .charset.json beside it)")
+    _add_baseline_flags(e)
+    e.add_argument("--jobs", type=int, default=4)
+    e.add_argument("--limit", type=int, help="only the first N lines by id (smoke runs)")
+    e.add_argument("--out", help="where to save hypotheses (.jsonl)")
+    e.set_defaults(func=cmd_eval)
+    fc = sub.add_parser("features-check", help="stroke-feature statistics on real lines (model design input)")
+    fsrc = fc.add_mutually_exclusive_group(required=True)
+    fsrc.add_argument("--iamondb", help="IAM-OnDB root (lineStrokes-all/, ascii-all/)")
+    fsrc.add_argument("--native", help="Trilium export .zip holding the hwr-set-0N notes")
+    fsrc.add_argument("--brush", help="the unzipped BRUSH download (statistics only; never used for training)")
+    fc.add_argument("--splits", help="folder holding IAM-OnDB's task lists")
+    fc.add_argument("--part", default="train", help="which listed part (default: train)")
+    fc.add_argument("--step", type=float, default=0.05, help="resampling step in line-heights")
+    fc.add_argument("--augment-preview", type=int, default=0, metavar="N",
+                    help="also draw N augmented versions of a few lines to PNGs (to judge the ranges by eye)")
+    fc.add_argument("--preview-lines", type=int, default=3, help="how many lines to draw (first by id; default 3)")
+    fc.add_argument("--preview-out", default="augment-preview", help="folder for the PNGs (default: augment-preview)")
+    fc.add_argument("--seed", type=int, default=0, help="preview seed (same seed, same pictures)")
+    fc.add_argument("--slant", type=float, default=AUG_DEFAULTS.slant, help="preview slant range (+/-)")
+    fc.add_argument("--stretch", type=float, default=AUG_DEFAULTS.stretch, help="preview stretch range (+/-)")
+    fc.add_argument("--rotate", type=float, default=AUG_DEFAULTS.rotate, help="preview rotation range (+/- rad)")
+    fc.add_argument("--jitter", type=float, default=AUG_DEFAULTS.jitter, help="preview per-point jitter (s.d.)")
+    fc.set_defaults(func=cmd_features_check)
+    rc = sub.add_parser("recognise", help="print the text each handwriting note would get")
+    rc.add_argument("path", help="Trilium export .zip or one note's .json")
+    rc.add_argument("--baseline", default="tesseract-line",
+                    help="tesseract-line (default), tesseract-page (whole note at once) or xournalpp-htr")
+    rc.add_argument("--model", help="an ONNX CTC model instead of a baseline")
+    _add_baseline_flags(rc)
+    rc.set_defaults(func=cmd_recognise)
+    b = sub.add_parser("bench", help="size and CPU latency of an ONNX recogniser")
+    b.add_argument("model")
+    b.add_argument("--lengths", default="100,400,1000", help="sequence lengths in points (comma-separated)")
+    b.add_argument("--runs", type=int, default=20)
+    b.add_argument("--threads", type=int, default=1)
+    b.add_argument("--int8", action="store_true", help="also quantise to int8 and bench that")
+    b.set_defaults(func=cmd_bench)
+    t = sub.add_parser("train", help="train a CTC model on IAM-OnDB (needs requirements-train.txt)")
+    t.add_argument("--iamondb", required=True, help="IAM-OnDB root (lineStrokes-all/, ascii-all/)")
+    t.add_argument("--splits", required=True, help="folder holding IAM-OnDB's task lists")
+    t.add_argument("--model-module", default="trilium_hwr.model:build",
+                   help="factory 'package.module:build' -> torch module (default: trilium_hwr.model:build, "
+                        "the BiLSTM-CTC recogniser; trilium_hwr.model:build_small for quick CPU checks)")
+    t.add_argument("--init", help="start from an earlier train run's --out folder (best.pt + model.charset.json), "
+                                  "e.g. synthetic pre-training; same architecture, output rows matched by character")
+    t.add_argument("--val-part", default="val1", help="listed part used to pick the best epoch (default: val1)")
+    t.add_argument("--out", default="models/run")
+    t.add_argument("--epochs", type=int, default=50)
+    t.add_argument("--batch-size", type=int, default=32)
+    t.add_argument("--lr", type=float, default=3e-3, help="Adam learning rate (default 3e-3; gradients clipped at 5.0)")
+    t.add_argument("--patience", type=int, default=10,
+                   help="epochs without a better val1 CER before stopping (default 10; CTC can sit on a plateau for several)")
+    t.add_argument("--seed", type=int, default=0)
+    t.add_argument("--device", default="cpu", help="cpu, mps (Apple silicon) or cuda")
+    t.add_argument("--resume", action="store_true",
+                   help="continue a stopped run from --out/last.pt (saved after every epoch); refused if that run "
+                        "had other data or settings; without last.pt it starts from epoch 1")
+    t.add_argument("--augment", action="store_true",
+                   help="augment training lines (random slant, stretch, small rotation; trilium_hwr/augment.py); off by default")
+    t.add_argument("--aug-slant", type=float, help=f"with --augment: slant range (+/-; default {AUG_DEFAULTS.slant})")
+    t.add_argument("--aug-stretch", type=float,
+                   help=f"with --augment: sideways stretch range (+/-, below 1; default {AUG_DEFAULTS.stretch})")
+    t.add_argument("--aug-rotate", type=float, help=f"with --augment: rotation range (+/- rad; default {AUG_DEFAULTS.rotate})")
+    t.add_argument("--aug-jitter", type=float, help=f"with --augment: per-point jitter (s.d.; default {AUG_DEFAULTS.jitter})")
+    t.set_defaults(func=cmd_train)
+    sy = sub.add_parser("synth", help="synthetic font-stroke set shaped like IAM-OnDB (pipeline proof; not handwriting)")
+    sy.add_argument("--out", required=True, help="new, empty folder")
+    sy.add_argument("--writers", type=int, default=40, help="synthetic writers, 1..100 (one font + style each)")
+    sy.add_argument("--lines-per-writer", type=int, default=50)
+    sy.add_argument("--seed", type=int, default=0)
+    sy.add_argument("--fonts", help="comma-separated Hershey fonts (default: futural,rowmans,scripts,cursive)")
+    sy.add_argument("--notes", type=int, default=5, help="also write this many forms as Trilium notes (0 = none)")
+    sy.set_defaults(func=cmd_synth)
+    d = sub.add_parser("doctor", help="check this computer before the first real run (reads only, no network)")
+    d.add_argument("--iamondb", help="IAM-OnDB folder to check (lineStrokes-all/, ascii-all/)")
+    d.add_argument("--splits", help="folder holding IAM-OnDB's task lists (default: the --iamondb folder)")
+    d.add_argument("--native", help="Trilium export .zip holding the hwr-set-0N notes")
+    d.add_argument("--brush", help="the unzipped BRUSH download (held-out test set) to check")
+    d.add_argument("--init", help="a finished train run's --out folder you mean to pass to train --init "
+                                  "(checks best.pt + model.charset.json, and that the checkpoint fits the model)")
+    d.add_argument("--model-module", default=None,
+                   help="with --init: the factory you will train with (default: the one the run recorded, "
+                        "else trilium_hwr.model:build)")
+    d.set_defaults(func=cmd_doctor)
+    j = sub.add_parser("js-fixture", help="fixtures for js/ort-check.mjs: same scores in onnxruntime-node and -web?")
+    j.add_argument("model", help="an exported ONNX recogniser (its .charset.json beside it)")
+    j.add_argument("--out", default="js-check", help="folder for the model copies and fixtures")
+    j.add_argument("--int8", action="store_true", help="also quantise to int8 (as bench --int8) and check that copy")
+    j.add_argument("--iamondb", help="take real line inputs from this IAM-OnDB-shaped folder (default: random rows)")
+    j.add_argument("--splits", help="its task lists (default: the --iamondb folder)")
+    j.add_argument("--part", default="test")
+    j.add_argument("--limit", type=int, default=20, help="lines to take (default 20)")
+    j.set_defaults(func=cmd_js_fixture)
+    r = sub.add_parser("rescore", help="print the summary of a saved run again (re-scored)")
+    r.add_argument("results")
+    r.set_defaults(func=cmd_rescore)
+    from .devicecheck import add_parser as add_device_check
+    add_device_check(sub)
+    m = sub.add_parser("run", help="the whole Mac session in one command: doctor, checks, baselines, train, "
+                                   "evals, JS checks; one SUMMARY.txt to paste back")
+    m.add_argument("--iamondb", required=True, help="IAM-OnDB root (lineStrokes-all/, ascii-all/)")
+    m.add_argument("--splits", help="folder holding IAM-OnDB's task lists (default: the --iamondb folder)")
+    m.add_argument("--out", default="runs/mac1", help="new folder for logs, results, models (default runs/mac1)")
+    m.add_argument("--device", default="auto", help="training device: auto (mps if available, else cpu), cpu, mps, cuda")
+    m.add_argument("--epochs", type=int, default=50, help="train --epochs (default 50, as train)")
+    m.add_argument("--model-module", default="trilium_hwr.model:build", help="train --model-module (default: the recogniser)")
+    m.add_argument("--jobs", type=int, default=4, help="eval --jobs")
+    m.add_argument("--brush", help="also the BRUSH held-out steps (unzipped BRUSH download)")
+    m.add_argument("--pretrain", action="store_true",
+                   help="synthetic pre-training first (synth 100 x 200, train on it, doctor --init, train --init); "
+                        "off by default")
+    m.add_argument("--stride4", action="store_true",
+                   help="also train the same recogniser at frame stride 4 (last step, optional), so stride 2 vs 4 is "
+                        "chosen on val1; off by default; not with --pretrain")
+    m.add_argument("--xhtr-python", help="the Python of xournalpp-htr's own environment (default: .venv-xhtr/bin/python "
+                                         "if it exists, else this Python); see requirements-xhtr.txt")
+    m.add_argument("--resume", action="store_true", help="continue a stopped run in --out; finished steps are kept")
+    m.add_argument("--dry-run", action="store_true", help="print the steps (and what would be skipped) and stop")
+    m.set_defaults(func=cmd_run)
+    return p
+
+
+def cmd_run(args) -> int:
+    from .macrun import cmd_run as run
+    return run(args)
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

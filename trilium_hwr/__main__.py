@@ -660,6 +660,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.set_defaults(func=cmd_rescore)
     from .devicecheck import add_parser as add_device_check
     add_device_check(sub)
+    from .brush_train import add_parser as add_brush_train
+    add_brush_train(sub)
     m = sub.add_parser("run", help="the whole Mac session in one command: doctor, checks, baselines, train, "
                                    "evals, JS checks; one SUMMARY.txt to paste back")
     m.add_argument("--iamondb", required=True, help="IAM-OnDB root (lineStrokes-all/, ascii-all/)")

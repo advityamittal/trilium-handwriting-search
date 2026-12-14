@@ -55,15 +55,28 @@ text. The file has no date inside, so the same wordfreq version gives the same f
 `68b792c8f2ec86502bfcdda6f81a926fa487adc94248f7731002a49c021013f1` (336,470 bytes, 96,301 gzipped).
 The file is not committed (data/ is git-ignored).
 
-## A JavaScript port (plan only)
-Only if the Python numbers justify it: the paired CER difference (beam minus greedy) on a test part
-has a 95% writer interval below 0, or search hit-rate rises clearly. Then:
-1. `decode.ts`: the same prefix beam search in plain TypeScript, no dependencies (~150 lines).
-2. Parity check like `js/ort-check.mjs`: `js-fixture` also writes each line's log-probabilities,
-   the word list and the Python beam output; a Node script decodes them and must print ALL MATCH
-   (same text for every line).
+## A JavaScript port (v0.41.0: the decoder)
+The condition set for starting it was met in v0.40.0: on the held-out IAM-OnDB writers the paired CER
+difference (word list minus greedy) is -1.04 points with a 95% writer interval of [-1.44, -0.60], and
+the search hit-rate rose 9.8 points.
+1. Done (v0.41.0): `js/decode.mjs`, the same prefix beam search as an ES module in plain JavaScript,
+   no dependencies (~150 lines): log-softmax, the make-lexicon file reader, the word matching
+   (punctuation trimmed, "'s" falls back to the word, hyphen/slash compounds scored part by part),
+   the per-frame pruning, the beam ranking with Python's tie-break (`heapq.nlargest` keeps the first of
+   equal beams) and the final sort by score then text. The few places where it can still differ from
+   Python by construction are listed at the top of the file.
+2. Done (v0.41.0): the parity check. `js-fixture ... --decoder beam --lexicon L` (same flags as `eval`)
+   also writes `decoder.scores.f32` (each line's model scores; with `--int8` the int8 copy's),
+   `decoder.lexicon.tsv` (the word list's bytes) and `decoder.fixture.json` (the alphabet, the setting
+   and the Python decoder's text per line); `node js/decode-check.mjs <folder>` decodes the same scores
+   with `decode.mjs` and prints ALL MATCH (same text for every line) or the lines that differ.
+   First run (2026-12-14, cloud box: 2 vCPU, Node v22; the same decode.mjs, before it moved into this
+   repository): the fine-tuned int8 model's scores for all 458 IAM-OnDB test lines and the first 500
+   BRUSH test lines (104,192 frames), decoded with the setting chosen by `decode-tune` (width 8,
+   lm-weight 0.35, word-bonus 3, oov-penalty 2.5, prune -10) and the 50,000-word list: 958 of 958
+   lines gave identical text, 1.11 ms per line in Node.
 3. Size: the word list would ship with the model. 20,000 words is ~96 KB gzipped, 50,000 is
    ~242 KB, beside a 1.05 MB int8 model; the validation grid can be re-run with the smaller list to
    see what it costs.
-4. Latency: decode time per line is printed by `decode-tune` (ms/line); it adds to the model's
-   ~2-5 ms per line.
+4. Latency: decode time per line is printed by `decode-tune` (ms/line) and by `decode-check.mjs`; it
+   adds to the model's ~2-5 ms per line.

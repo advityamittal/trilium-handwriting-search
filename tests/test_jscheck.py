@@ -168,3 +168,158 @@ def test_the_real_recogniser_shape_runs_in_both_js_runtimes_fp32_and_int8(tmp_pa
     r = _node(tmp_path / "jsc")
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.count(": MATCH") == 4
+
+
+# --- v0.41.0: the word-list decoder in JavaScript (js/decode.mjs, js/decode-check.mjs) ---------------
+DECODE_CHECK = REPO / "js" / "decode-check.mjs"
+HAS_NODE = shutil.which("node") is not None
+needs_plain_node = pytest.mark.skipif(not HAS_NODE, reason="node not available")
+WORDS = {"the": 900, "tea": 40, "ten": 60, "net": 30, "into": 80, "listen": 20, "silent": 15, "stone": 25,
+         "notes": 70, "list": 50, "late": 45, "tale": 10, "real": 35, "steel": 12, "sea": 33, "ease": 9,
+         "one": 300, "on": 400, "no": 350, "is": 500, "it": 450, "so": 200, "to": 800, "a": 700, "end": 90}
+ALPHABET = " aeilnorst'-,dh"
+
+
+def write_lexicon(path):
+    path.write_text("# test list\n" + "".join(f"{w}\t{f}\n" for w, f in WORDS.items()), encoding="utf-8")
+    return path
+
+
+def peaky_scores(rng, n_lines=40):
+    """Frame scores that spell a text (words from the list, some not, a hyphen, an 's, a comma) with
+    noise: some frames are unclear between two letters, so the word list and the beam both matter."""
+    from trilium_hwr.charset import Charset
+    cs = Charset(ALPHABET)
+    extra = ["silent-stone", "tea's", "senor", "lid", "notes,", "to-do"]
+    out = []
+    for i in range(n_lines):
+        words = [str(rng.choice(list(WORDS) + extra)) for _ in range(int(rng.integers(1, 6)))]
+        text = " ".join(words)
+        frames = []
+        for ch in text:
+            k = cs.chars.index(ch) + 1
+            for _ in range(int(rng.integers(1, 4))):
+                row = rng.normal(0, 1.0, cs.num_classes)
+                row[k] += float(rng.uniform(2.0, 7.0))
+                if rng.random() < 0.25:                      # an unclear frame: a second letter close behind
+                    row[int(rng.integers(1, cs.num_classes))] += float(rng.uniform(2.0, 7.0))
+                frames.append(row)
+            blank = rng.normal(0, 1.0, cs.num_classes)
+            blank[0] += 6.0
+            frames.append(blank)
+        out.append((f"line-{i:02d}", np.array(frames, dtype=np.float32)))
+    out.append(("empty", np.zeros((0, cs.num_classes), dtype=np.float32)))
+    return cs, out
+
+
+def make_decoder(cs, lexicon=None, **kw):
+    from trilium_hwr.decode import BeamConfig, BeamDecoder, load_lexicon
+    cfg = BeamConfig(**{"beam_width": 8, "alpha": 0.35, "beta": 3.0, "oov_penalty": 2.5, "prune": -10.0, **kw})
+    return BeamDecoder(cs, load_lexicon(lexicon) if lexicon else None, cfg)
+
+
+def test_decoder_fixture_holds_scores_setting_list_and_python_text(tmp_path):
+    from trilium_hwr.jscheck import DECODER_FORMAT, write_decoder_fixture
+    cs, cases = peaky_scores(np.random.default_rng(1), n_lines=5)
+    lex = write_lexicon(tmp_path / "words.tsv")
+    dec = make_decoder(cs, lex)
+    path = write_decoder_fixture(cases, dec, tmp_path / "out", "m.int8.onnx", "test")
+    fx = json.loads(path.read_text())
+    assert fx["format"] == DECODER_FORMAT and fx["model"] == "m.int8.onnx" and fx["chars"] == ALPHABET
+    assert fx["C"] == len(ALPHABET) + 1 and fx["config"] == {"beam_width": 8, "alpha": 0.35, "beta": 3.0,
+                                                             "oov_penalty": 2.5, "prune": -10.0}
+    assert [l["id"] for l in fx["lines"]] == [c for c, _ in cases] and fx["lines"][-1] == {"id": "empty", "T": 0, "py": ""}
+    assert [l["py"] for l in fx["lines"]] == [dec.decode(s) for _, s in cases]
+    flat = np.fromfile(tmp_path / "out" / "decoder.scores.f32", dtype="<f4")
+    assert np.array_equal(flat, np.concatenate([s for _, s in cases]).ravel())
+    assert (tmp_path / "out" / "decoder.lexicon.tsv").read_bytes() == lex.read_bytes()
+    assert fx["lexicon"] == "decoder.lexicon.tsv" and fx["lexicon_sha256"] == dec.lexicon.sha256
+    with pytest.raises(ValueError, match="scores must be"):
+        write_decoder_fixture([("bad", np.zeros((3, 2)))], dec, tmp_path / "bad", "m", "test")
+
+
+def test_cli_decoder_fixture_uses_the_last_models_scores_and_refuses_bad_flags(tmp_path, capsys):
+    model = toy_model(tmp_path / "toy.onnx")
+    out = tmp_path / "jsc"
+    assert main(["js-fixture", str(model), "--int8", "--out", str(out), "--decoder", "beam", "--beam-width", "4"]) == 0
+    text = capsys.readouterr().out
+    assert "decode-check.mjs" in text and "scores of toy.int8.onnx" in text
+    fx = json.loads((out / "decoder.fixture.json").read_text())
+    assert fx["model"] == "toy.int8.onnx" and fx["lexicon"] is None and fx["config"]["beam_width"] == 4
+    assert [l["T"] for l in fx["lines"]] == [c["scores_shape"][1] for c in read_fixture(out / "toy.int8.fixture.json")["cases"]]
+    assert main(["js-fixture", str(model), "--out", str(out), "--lexicon", str(write_lexicon(tmp_path / "w.tsv"))]) == 2
+    assert "need --decoder beam" in capsys.readouterr().out
+    assert main(["js-fixture", str(model), "--out", str(out), "--decoder", "beam", "--lexicon", str(tmp_path / "w.tsv"),
+                 "--lm-weight", "0.3"]) == 2
+    assert "space character" in capsys.readouterr().out   # the toy alphabet has no space: no word list
+
+
+def _decode_check(dir_):
+    return subprocess.run(["node", str(DECODE_CHECK), str(dir_)], capture_output=True, text=True, timeout=300)
+
+
+@needs_plain_node
+def test_js_decoder_gives_pythons_text_with_and_without_a_word_list(tmp_path):
+    from trilium_hwr.jscheck import write_decoder_fixture
+    cs, cases = peaky_scores(np.random.default_rng(7))
+    lex = write_lexicon(tmp_path / "words.tsv")
+    # exact ties: two letters with equal scores in every frame, beam width 1 (which one survives is the
+    # tie-break rule: the first one inserted, as heapq.nlargest keeps it)
+    tie = np.full((6, cs.num_classes), -5.0, dtype=np.float32)
+    tie[:, cs.chars.index("a") + 1] = tie[:, cs.chars.index("e") + 1] = 2.0
+    tie[1::2, 0] = 3.0
+    cases = cases + [("tie", tie)]
+    for name, dec in (("lex", make_decoder(cs, lex)), ("plain", make_decoder(cs, None, alpha=0.0, oov_penalty=0.0)),
+                      ("narrow", make_decoder(cs, lex, beam_width=1, prune=-3.0)),
+                      ("tight-prune", make_decoder(cs, lex, beam_width=4, prune=-0.3)),
+                      ("tie", make_decoder(cs, None, beam_width=1, alpha=0.0, beta=0.0, oov_penalty=0.0))):
+        write_decoder_fixture(cases, dec, tmp_path / name, "synthetic scores", "test")
+        r = _decode_check(tmp_path / name)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert f"text identical to Python: {len(cases)}/{len(cases)} lines" in r.stdout and "ALL MATCH" in r.stdout
+    texts = {l["py"] for l in json.loads((tmp_path / "lex" / "decoder.fixture.json").read_text())["lines"]}
+    assert len(texts) > 30   # the fixture really varies
+
+
+@needs_plain_node
+def test_js_decoder_check_fails_on_a_changed_text_and_a_bad_folder(tmp_path):
+    from trilium_hwr.jscheck import write_decoder_fixture
+    cs, cases = peaky_scores(np.random.default_rng(3), n_lines=6)
+    write_decoder_fixture(cases, make_decoder(cs, write_lexicon(tmp_path / "w.tsv")), tmp_path / "d", "m", "test")
+    fx = json.loads((tmp_path / "d" / "decoder.fixture.json").read_text())
+    fx["lines"][2]["py"] += "x"
+    (tmp_path / "d" / "decoder.fixture.json").write_text(json.dumps(fx))
+    r = _decode_check(tmp_path / "d")
+    assert r.returncode == 1 and "MISMATCH" in r.stdout and "DIFF line-02" in r.stdout and "5/7 lines" not in r.stdout
+    assert "6/7 lines" in r.stdout
+    assert _decode_check(tmp_path / "missing").returncode == 2
+    (tmp_path / "d" / "decoder.scores.f32").write_bytes(b"\0" * 8)
+    r = _decode_check(tmp_path / "d")
+    assert r.returncode == 2 and "expects" in r.stdout
+
+
+@needs_plain_node
+def test_js_decoder_on_the_cli_fixture_of_a_model(tmp_path):
+    model = toy_model(tmp_path / "toy.onnx")
+    assert main(["js-fixture", str(model), "--out", str(tmp_path / "jsc"), "--decoder", "beam"]) == 0
+    r = _decode_check(tmp_path / "jsc")
+    assert r.returncode == 0 and "6/6 lines" in r.stdout and "ALL MATCH" in r.stdout, r.stdout + r.stderr
+
+
+@needs_plain_node
+def test_js_word_matching_gives_pythons_log_probabilities(tmp_path):
+    from trilium_hwr.decode import load_lexicon, word_logp
+    lex_path = write_lexicon(tmp_path / "w.tsv")
+    lex = load_lexicon(lex_path)
+    tokens = ["the", "The", "Said,", "'tis", "tea's", "TEA'S", "silent-stone", "to/do", "notes,", "(one)",
+              "123", "", "--", "senor", "a-b-c", "it's-the", "ease-123", "x"]
+    script = (f"import {{ loadLexicon, wordLogp }} from {json.dumps((REPO / 'js' / 'decode.mjs').as_uri())};"
+              f"import {{ readFileSync }} from 'node:fs';"
+              f"const lex = loadLexicon(readFileSync({json.dumps(str(lex_path))}, 'utf8'));"
+              f"console.log(JSON.stringify({json.dumps(tokens)}.map((t) => wordLogp(lex, t, 2.5))));")
+    r = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    js = json.loads(r.stdout)
+    py = [word_logp(lex, t, 2.5) for t in tokens]
+    assert [v is None for v in js] == [v is None for v in py]
+    assert all(a is None or a == pytest.approx(b, abs=1e-12) for a, b in zip(js, py))

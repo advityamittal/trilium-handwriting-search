@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 
 from .baselines import Recogniser
 from .ink import parse_ink
-from .lines import group_lines
+from .lines import group_lines, group_lines_geometric, group_lines_order
+
+GROUPINGS = {"robust": group_lines, "order": group_lines_order, "geometric": group_lines_geometric}
 
 
 @dataclass
@@ -44,12 +46,14 @@ class NoteText:
         return [l.error for l in self.lines if l.error]
 
 
-def recognise_note(content: str | bytes | dict, recogniser: Recogniser, title: str = "") -> NoteText:
+def recognise_note(content: str | bytes | dict, recogniser: Recogniser, title: str = "",
+                   group=group_lines) -> NoteText:
     """Line recognisers read each grouped line; a page recogniser (unit "page") gets all the
-    grouped lines at once and its text comes back as one block."""
+    grouped lines at once and its text comes back as one block. `group` splits the pen strokes into
+    lines: group_lines (the default), group_lines_order or group_lines_geometric (lines.py)."""
     doc = parse_ink(content)
     out = NoteText(title=title, text_boxes=len(doc.texts), images=doc.image_count)
-    lines = group_lines(doc.pen_strokes())
+    lines = group(doc.pen_strokes())
     if getattr(recogniser, "unit", "line") == "page":
         t0 = time.perf_counter()
         try:

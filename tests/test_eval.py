@@ -245,10 +245,10 @@ def test_cli_limit_counts_whole_pages_for_a_page_recogniser(tmp_path, capsys, mo
 
 def test_recognise_note_with_a_page_recogniser():
     from trilium_hwr.recognise import format_note, recognise_note
-    rows = [[(10.0 * i, y, 0.5), (10.0 * i, y + 10, 0.5)] for y in (100, 20) for i in range(2)]
+    rows = [[(10.0 * i, y, 0.5), (10.0 * i, y + 10, 0.5)] for y in (100, 20) for i in range(6)]
     note = recognise_note(build_note(rows), PageEcho(), title="T")
-    assert note.page and note.text == "2s 2s" and len(note.lines) == 1
-    assert format_note(note).startswith("== T: read as one page, 4 pen strokes")
+    assert note.page and note.text == "6s 6s" and len(note.lines) == 1
+    assert format_note(note).startswith("== T: read as one page, 12 pen strokes")
 
 
 @pytest.mark.skipif(not HAS_TESSERACT, reason="tesseract not installed")

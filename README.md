@@ -4,7 +4,7 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.41.0 adds the word-list decoder in JavaScript (`js/decode.mjs`) and a check that it gives the Python decoder's text line for line (`js-fixture --decoder beam` + `js/decode-check.mjs`; docs/decoding.md). v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+Status: v0.42.0 splits whole notes into lines by writing order checked against geometry, and puts strokes added later back where they belong: on whole pages of held-out writers' real handwriting it splits 21 of 21 pages right at every spacing, and with 2% of the strokes added late (simulated corrections) page CER stays within 0.6 points of perfectly split lines (6.0-6.4% with the word list, against 10-15% for the earlier grouping; "Splitting a note into lines", below). v0.41.0 adds the word-list decoder in JavaScript (`js/decode.mjs`) and a check that it gives the Python decoder's text line for line (`js-fixture --decoder beam` + `js/decode-check.mjs`; docs/decoding.md). v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
 v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
 2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
 follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
@@ -113,10 +113,64 @@ How to read these:
 - The trained weights are not published: BRUSH and IAM-OnDB are licensed for non-commercial research
   only.
 
+### Splitting a note into lines (v0.42.0)
+A note is read line by line, so its strokes are grouped into lines first, and the recogniser reads
+each line's strokes in writing order. To test that on real handwriting, each held-out IAM-OnDB
+writer's lines (the 458 above) were stacked into one page, left-aligned, one line every 1.0, 1.25 or
+1.5 median line heights (21 pages), and read through the whole-note path (`recognise_note`) with the
+fine-tuned int8 model. Corrections were simulated by moving 2% or 5% of each page's strokes to the end
+of the writing order. Three groupings were compared:
+- height only (`group_lines_geometric`, the default up to v0.41.x);
+- writing order (`group_lines_order`): a new line is a jump back left and down (or well up);
+- robust (`group_lines`, the default from v0.42.0): writing order gives the line seeds, then every
+  stroke is checked against the height of the nearby ink in its line and moved to another line if it
+  sits more than 2 letter heights off (so a correction goes back to the line it was written on), and
+  inside each line a stroke that jumped back more than 4 letter heights is read at its x position
+  instead of at the end (details in `trilium_hwr/lines.py`).
+Every parameter was chosen on pages built the same way from training and validation writers; the
+test pages were read once, with the pass rule written down first: as written, at least 19 of 21
+pages split right and page CER within 1 point of the known-lines CER; with 2% late strokes, lower
+page CER than both other groupings and within 1.5 points of the known-lines CER; both decoders.
+
+Page CER, greedy / word list (pages split right, of 21):
+
+| strokes | line spacing | height only | writing order | robust (default) |
+|---|---|---|---|---|
+| as written | 1.0 | 12.04% / 11.22% (5) | 6.87% / 5.90% (21) | **7.01% / 6.05% (21)** |
+| as written | 1.25 | 8.08% / 7.19% (10) | 6.68% / 5.74% (21) | **6.76% / 5.85% (21)** |
+| as written | 1.5 | 7.33% / 6.40% (10) | 6.66% / 5.72% (21) | **6.68% / 5.77% (21)** |
+| 2% late | 1.0 | 15.40% / 14.88% (5) | 12.69% / 12.06% (6) | **7.31% / 6.35% (21)** |
+| 2% late | 1.25 | 12.19% / 11.25% (10) | 12.81% / 12.05% (6) | **6.96% / 6.10% (21)** |
+| 2% late | 1.5 | 11.12% / 10.17% (10) | 13.40% / 12.55% (5) | **6.92% / 5.97% (21)** |
+| 5% late | 1.0 | 22.11% / 21.76% (5) | 18.10% / 17.66% (3) | **8.61% / 7.62% (14)** |
+| 5% late | 1.25 | 18.61% / 18.04% (10) | 17.81% / 17.40% (4) | **7.75% / 6.92% (18)** |
+| 5% late | 1.5 | 17.81% / 17.07% (10) | 18.24% / 17.71% (3) | **7.65% / 6.68% (19)** |
+
+Known-lines CER (each true line read on its own, strokes in their original order, the lines joined):
+6.76% greedy, 5.75% with the word list. The robust grouping passes every rule (5% late had no rule).
+Writing order alone passed an earlier pre-registered test on pages written in order (all 21 pages
+at every spacing, also with the lines written in a random order), but falls apart once a few strokes
+come later, which is why it isn't the default. At spacing 1.25, robust minus height only, paired over
+the 21 writers (2,000 resamples, 95% interval, computed after the test): -1.32 [-2.20, -0.64] CER
+points greedy and -1.34 [-2.29, -0.63] with the word list as written; -5.24 [-7.18, -3.69] and
+-5.15 [-7.07, -3.68] with 2% late strokes.
+- The late strokes are simulated (a random share moved to the end of the writing order); real
+  corrections are not random. The pages are built (left-aligned, fixed spacing): no indents, margins,
+  drawings, columns or rotated text. Real Trilium pages (docs/native-set.md) are still the deciding
+  test. The page test was run with a one-off script on the author's Mac, not yet a command here.
+- Known limits, seen on hand-made and synthetic ink (not measured on real handwriting): lines of only a
+  word or two, as in a list, can be joined with the next line (too narrow to start a line by writing
+  order, too few strokes to stand alone); a whole word added later to the right of an earlier line
+  stays with the line being written when it was added. Ink whose stroke order means nothing, or a
+  list whose rows don't touch, can use the height-only grouping: `recognise --grouping geometric`.
+  Both cases are in tests/test_lines_order.py.
+
 ## Layout
 - `trilium_hwr/ink.py` — parse a handwriting note's saved JSON into strokes (port of Trilium's
   `decodePoints`; checked against a note made by Trilium's own encoder).
-- `trilium_hwr/lines.py` — group strokes into text lines.
+- `trilium_hwr/lines.py` — group strokes into text lines (writing-order seeds checked against
+  geometry, late strokes put back in place, since v0.42.0; the writing-order step alone is
+  `group_lines_order` and the height-only grouping `group_lines_geometric`).
 - `trilium_hwr/render.py` — draw strokes as an image.
 - `trilium_hwr/score.py` — strict CER / WER, corpus CER and the search hit-rate (pair-coded).
 - `trilium_hwr/iamondb.py` — IAM-OnDB lines -> strokes + labels (timing dropped), official
@@ -473,6 +527,7 @@ share of its distinct words of 4+ letters that appear in its recognised text).
 ## Recognise notes, benchmark a model
     python -m trilium_hwr recognise my-export.zip                 # Tesseract baseline
     python -m trilium_hwr recognise my-export.zip --model m.onnx  # an ONNX model (+ m.charset.json)
+    python -m trilium_hwr recognise my-export.zip --model m.onnx --grouping geometric  # lines by height only
     python -m trilium_hwr bench m.onnx --int8                     # needs requirements-onnx.txt
 
 ### Does it run in JavaScript? (v0.23.0)

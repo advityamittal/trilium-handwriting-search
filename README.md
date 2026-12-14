@@ -4,7 +4,7 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.37.0 adds the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+Status: v0.38.0 adds an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
 v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
 2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
 follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
@@ -102,6 +102,8 @@ How to read these:
 - `trilium_hwr/intervals.py` — 95% bootstrap intervals resampling writers, and the paired comparison (v0.34.0).
 - `trilium_hwr/features.py` — strokes -> (dx, dy, pen-up) rows, resampled by distance, size-normalised.
 - `trilium_hwr/charset.py` — the CTC alphabet (blank = 0) and greedy decoding.
+- `trilium_hwr/decode.py` — `make-lexicon` and the word-list CTC prefix beam decoder (v0.38.0; `docs/decoding.md`).
+- `trilium_hwr/tune.py` — `decode-tune` (v0.38.0): picks the decoder's weights and beam width on a validation part, never test.
 - `trilium_hwr/dataset.py` — lines -> examples, padded batches grouped by length.
 - `trilium_hwr/recognise.py` — a whole note -> its lines -> the text that would be stored for search.
 - `trilium_hwr/onnx_model.py` — run any CTC recogniser exported to ONNX (contract in the file),
@@ -335,6 +337,27 @@ whose own train part held none (so a text-disjoint split stays text-disjoint). A
 whose own train already repeats most test texts, is reported, not refused. `MIX-IAMONDB.json` records
 the sources (with their marker files' sha256), the repeats, the counts, the overlap report and where
 every form came from.
+
+### Word-list beam decoding (v0.38.0)
+Greedy decoding picks the best class in each frame on its own, so it can't tell "ofthe" from "of the"
+or "cbt" from "cat". The beam decoder sums every frame path that gives the same text and adds a word
+score whenever a word ends: `lm-weight x log P(word) + word-bonus`, with P from a general English
+frequency list. Words not in the list are penalised, never forbidden (names and numbers still come
+out). Nothing is retrained and the model file doesn't change. Method, licences and the plan for a
+JavaScript port: `docs/decoding.md`.
+
+    pip install -r requirements-decode.txt                                # wordfreq, only for make-lexicon
+    python -m trilium_hwr make-lexicon --out ./data/lexicon-en-50k.tsv    # top 50,000 English words + frequencies
+    python -m trilium_hwr decode-tune --model models/mix1/model.int8.onnx --iamondb ./data/mix1 \
+        --lexicon ./data/lexicon-en-50k.tsv --jobs 4                      # validation lines only; prints the test command
+    python -m trilium_hwr eval --model models/mix1/model.int8.onnx --iamondb ./data/graves-split --splits ./data/graves-split \
+        --part test --decoder beam --lexicon ./data/lexicon-en-50k.tsv --beam-width 8 --lm-weight 0.5 --word-bonus 2 --ci   # the printed values
+
+`decode-tune` refuses test parts. It runs the model once over the validation lines, then tries every
+lm-weight x word-bonus x oov-penalty (default 6 x 5 x 2) at width 16 and keeps the lowest CER (within
+0.0005: higher search hit-rate, then the smaller weights), then tries widths 4/8/16/32 and keeps the
+smallest within 0.0005 of the best. All rows go to a JSON file with the model's and the word list's
+sha256. `eval` refuses beam flags without `--decoder beam`, so a setting is never silently ignored.
 
 ## Run the eval
 Needs the `tesseract` program (macOS: `brew install tesseract`).

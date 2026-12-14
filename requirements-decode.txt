@@ -1,0 +1,3 @@
+# Optional: only `python -m trilium_hwr make-lexicon` needs it (the word list for eval --decoder beam).
+# wordfreq: code Apache-2.0; its English data CC-BY-SA 4.0 sources + Google Books Ngrams (see its README).
+wordfreq==3.1.1

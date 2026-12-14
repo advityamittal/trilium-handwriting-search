@@ -4,7 +4,7 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.42.0 splits whole notes into lines by writing order checked against geometry, and puts strokes added later back where they belong: on whole pages of held-out writers' real handwriting it splits 21 of 21 pages right at every spacing, and with 2% of the strokes added late (simulated corrections) page CER stays within 0.6 points of perfectly split lines (6.0-6.4% with the word list, against 10-15% for the earlier grouping; "Splitting a note into lines", below). v0.41.0 adds the word-list decoder in JavaScript (`js/decode.mjs`) and a check that it gives the Python decoder's text line for line (`js-fixture --decoder beam` + `js/decode-check.mjs`; docs/decoding.md). v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+Status: v0.43.0 runs the whole recogniser in JavaScript: a note's saved JSON in, the text for search out, with the same line splitting, features, model and word-list decoding as Python, and checks that it gives Python's text exactly (`js-fixture --notes` + `js/e2e-check.mjs` + `js/note-check.mjs`; "Using it from JavaScript", below: identical on all 21 held-out writers' pages, about 3 ms per line in Node). v0.42.0 splits whole notes into lines by writing order checked against geometry, and puts strokes added later back where they belong: on whole pages of held-out writers' real handwriting it splits 21 of 21 pages right at every spacing, and with 2% of the strokes added late (simulated corrections) page CER stays within 0.6 points of perfectly split lines (6.0-6.4% with the word list, against 10-15% for the earlier grouping; "Splitting a note into lines", below). v0.41.0 adds the word-list decoder in JavaScript (`js/decode.mjs`) and a check that it gives the Python decoder's text line for line (`js-fixture --decoder beam` + `js/decode-check.mjs`; docs/decoding.md). v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
 v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
 2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
 follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
@@ -19,7 +19,7 @@ features, CTC alphabet, batching), whole-note recognition (`recognise`: the text
 get), a shell for any ONNX CTC recogniser with a size + CPU-latency benchmark (`bench`), the
 training loop around any CTC model module (`train`), and a synthetic ink generator (`synth`:
 single-stroke font text shaped like IAM-OnDB, so the whole pipeline runs without the real data),
-a check that the exported model gives the same scores in JavaScript (`js-fixture` + `js/ort-check.mjs`: onnxruntime-node, which Trilium's Node server would load, and onnxruntime-web; v0.23.0), a check of what onnxruntime-node would add to a Trilium build once trimmed to one platform, and that the trimmed copy still runs the model (`js/bundle-check.mjs`, v0.25.0),
+a check that the exported model gives the same scores in JavaScript (`js-fixture` + `js/ort-check.mjs`: onnxruntime-node, which Trilium's Node server would load, and onnxruntime-web; v0.23.0), a check of what onnxruntime-node would add to a Trilium build once trimmed to one platform, and that the trimmed copy still runs the model (`js/bundle-check.mjs`, v0.25.0), the whole recogniser in JavaScript, note JSON to text (`js/note.mjs`, `js/features.mjs`, `js/recognise.mjs`, v0.43.0),
 a pre-flight check of the computer and the data (`doctor`), a one-minute check that training works on the Mac's GPU with the CPU's numbers and how long an epoch takes (`device-check`, v0.28.0; training itself ~7.7x faster on the CPU since v0.28.0, same numbers), the whole Mac session as one resumable command with one summary to paste back (`run`, v0.26.0; training resumes from its last finished epoch, `train --resume`, v0.27.0), optional training-time augmentation (`train --augment`, off by default, ranges settable with `--aug-*`) with a picture preview of it (`features-check --augment-preview`), and scoring (`score.py`, pair-coded: strict CER/WER and a per-note search hit-rate).
 The recogniser (`trilium_hwr/model.py`, new in v0.16.0): a bidirectional LSTM over the pen
 movements, trained with CTC (design and reasons:
@@ -205,6 +205,10 @@ points greedy and -1.34 [-2.29, -0.63] with the word list as written; -5.24 [-7.
   Python, compared in Node; ort-check itself extracts no features and decodes nothing).
 - `js/decode.mjs`, `js/decode-check.mjs` — the word-list beam decoder in JavaScript (v0.41.0), and the
   check that it gives the Python decoder's text for the same model scores (`js-fixture --decoder beam`).
+- `js/note.mjs`, `js/features.mjs`, `js/recognise.mjs` — the whole recogniser in JavaScript (v0.43.0): the
+  note reader and the three line groupings, the stroke features, and one line through an ONNX runtime you
+  pass in plus greedy or word-list decoding. `js/e2e-check.mjs`, `js/note-check.mjs` (with
+  `js/fixture-recogniser.mjs`) check them against Python on a `js-fixture --notes` folder.
 - `js/bundle-check.mjs` — onnxruntime-node trimmed to one platform: bytes kept per platform, and
   the trimmed copy loaded on its own (optionally beside sherpa-onnx-node) against Python's scores.
 - `trilium_hwr/train.py` — training loop for any CTC model module (contract in the file): CTC
@@ -596,6 +600,68 @@ the sonames differ). The first attempt failed: dropping onnxruntime-common's nes
 `dist/cjs/package.json` makes Node read its CommonJS build as an ES module; the trim keeps every
 package.json now. Pipeline facts, not results.
 
+### Using it from JavaScript (v0.43.0)
+Everything between a handwriting note's saved JSON and the text stored for search now has a JavaScript
+version, with no dependency except an ONNX runtime: `js/note.mjs` reads the note (Trilium's format) and
+splits it into lines (`groupLines`, the default, plus `groupLinesOrder` and `groupLinesGeometric`, the same
+three groupings as `lines.py`), `js/features.mjs` turns a line into the model's input, and `js/recognise.mjs`
+runs the model and decodes it (greedy, or with `js/decode.mjs`'s word list). The runtime is passed in, so
+the same code runs on onnxruntime-node or onnxruntime-web:
+
+    import { readFileSync } from "node:fs";
+    import * as ort from "onnxruntime-node";
+    import { LineRecogniser } from "./recognise.mjs";
+    import { BeamDecoder, loadLexicon } from "./decode.mjs";
+    import { recogniseNote } from "./note.mjs";
+
+    const chars = JSON.parse(readFileSync("model.int8.charset.json", "utf8")).chars;
+    const decoder = new BeamDecoder(chars, loadLexicon(readFileSync("lexicon-en-50k.tsv", "utf8")),
+      { beamWidth: 8, alpha: 0.35, beta: 3, oovPenalty: 2.5 });    // or no decoder: greedy
+    const rec = await LineRecogniser.load(ort, "model.int8.onnx", readFileSync("model.int8.charset.json", "utf8"), { decoder });
+    const { text } = await recogniseNote(noteContent, rec);         // one line of text per line of writing
+
+To check that it gives Python's text, `js-fixture --notes` writes two more fixtures: every line's strokes
+with the sha256 of Python's features and Python's text, and whole notes (each form of the part stacked into
+a page at 1.25 line-heights, once as written and once with 2% of its strokes moved to the end, like a late
+correction) with the lines each grouping makes and the text `recognise_note` gives:
+
+    python -m trilium_hwr js-fixture model.onnx --int8 --out js-check --notes --limit 0 \
+        --iamondb ./data/iamondb --splits ./data/iamondb --part test \
+        --decoder beam --lexicon ./data/lexicon-en-50k.tsv --beam-width 8 --lm-weight 0.35 --word-bonus 3 --oov-penalty 2.5
+    cd js && npm ci
+    node e2e-check.mjs ../js-check [--web]     # each line: same features (sha256), same text
+    node note-check.mjs ../js-check [--web]    # each note and grouping: same lines, same text
+
+Without `--iamondb` the lines and notes come from synthetic font ink (a parity check only). Each prints
+ALL MATCH (exit 0) or MISMATCH with the first differences (exit 1).
+
+First measurements, 2026-12-14, on the author's Mac (M3, Node v25.2.0, one thread), with the fine-tuned
+model of "Results" and the word-list decoder at its chosen setting, on the 458 held-out IAM-OnDB test lines
+(taken just before these files were tidied into the repo; same code paths):
+
+| model | runtime | text identical to Python | ms per line, end to end |
+|---|---|---|---|
+| int8 (1.05 MB) | onnxruntime-node | 458/458 | 2.89 |
+| int8 | onnxruntime-web | 454/458 | 11.35 |
+| fp32 (4.29 MB) | onnxruntime-node | 458/458 | 5.32 |
+| fp32 | onnxruntime-web | 458/458 | 7.25 |
+
+Features were identical on 458/458 lines. int8 in onnxruntime-web is the one combination that isn't exact:
+its scores drift enough (largest difference 0.73) for the word-list decoder to pick other words on 4 lines,
+though no frame's best class changes, so greedy decoding is unaffected. Whole notes: the 21 test writers'
+pages as Trilium notes, default grouping, word list, int8 on onnxruntime-node: 21/21 notes identical as
+written (131.8 ms per page of ~22 lines) and 21/21 with 2% of the strokes added late (122.3 ms); the
+grouping alone matched Python on 1,332 of 1,332 training/validation pages (rows written out of order, 2%
+and 5% late strokes). In the cloud (2026-12-14, Node v22, onnxruntime-node/-web 1.31.1) on an untrained
+copy of the recogniser and synthetic notes: every grouping matched Python on 1,200 of 1,200 synthetic pages,
+and lines and notes were identical with int8 and fp32 in onnxruntime-node and fp32 in onnxruntime-web;
+int8 in onnxruntime-web differed on 2 of 40 lines with the word list, the same pattern.
+
+What each runtime means for Trilium: onnxruntime-node is a native package (what it adds once trimmed to
+one platform: "How much would it add to a Trilium build?", above); onnxruntime-web runs the model in
+WebAssembly from one 14.8 MB `ort-wasm-simd-threaded.wasm` on every platform. Which one Trilium should use
+is open.
+
 ### Stride 2 or 4? (v0.29.0)
 Stride 4 (conv kernel 9) gives the LSTMs half as many frames as stride 2. Measured on the 2-thread cloud
 box, padded path, `synth --writers 40 --lines-per-writer 50 --seed 0` (1,600 training lines), 2 epochs,
@@ -676,7 +742,7 @@ Dr. A. V. Hershey while working at the U. S. National Bureau of Standards.
     python -m venv .venv && . .venv/bin/activate
     pip install -r requirements-dev.txt
     python -m pytest -q          # the training tests also need: pip install -r requirements-train.txt
-    (cd js && npm ci)            # optional: then the JavaScript-runtime tests run too (need Node 18+)
+    (cd js && npm ci)            # optional: then the JavaScript tests run too (need Node 18+; a few need only Node)
     (cd js && npm i --no-save sherpa-onnx-node@2.0.3)   # optional: the test with sherpa-onnx-node in the same process
 
 ## Licence

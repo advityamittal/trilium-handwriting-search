@@ -4,7 +4,7 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.39.0 makes `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+Status: v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
 v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
 2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
 follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
@@ -55,6 +55,40 @@ BRUSH, 20 held-out writers (3,580 lines):
 | xournalpp-htr | 33.2% | 107.1% | 36.9% |
 | Tesseract, line by line on rendered ink | 45.2% | 118.8% | 19.5% |
 
+### With the word list (v0.38.0 decoder)
+Same int8 model, same lines, decoded with the word-list beam decoder instead of greedy. The setting was
+picked by `decode-tune` on validation lines only (3,019 lines, ~96% BRUSH) and frozen before either
+test set was decoded once: beam width 8, lm-weight 0.35, word-bonus 3, oov-penalty 2.5, prune -10,
+the 50,000-word `make-lexicon` list (sha256 9f712418ec4a4ed91bbf8da148ea90a5e7530c8fcbf2e60c1df942411b899cef).
+On validation it took greedy's 3.61% CER to 3.35% and the hit-rate from 84.3% to 87.0%. Brackets are
+95% intervals resampling writers (`--ci`; 21 IAM-OnDB writers, 20 BRUSH writers).
+
+| test set | decoding | CER | WER | search hit-rate |
+|---|---|---|---|---|
+| IAM-OnDB, 21 writers | greedy | 7.0% | 28.7% | 71.9% |
+| IAM-OnDB, 21 writers | **word list** | **5.9%** [4.2, 8.5] | **24.8%** [20.1, 30.8] | **81.7%** [73.6, 88.0] |
+| BRUSH, 20 writers | greedy | 1.86% | 10.8% | 91.9% |
+| BRUSH, 20 writers | **word list** | **1.81%** [1.52, 2.10] | 10.7% [9.3, 12.2] | **93.4%** [91.5, 95.1] |
+
+Paired differences (`compare`: the same writers drawn for both runs in every draw; A minus B, 95%
+interval):
+
+| A vs B | test set | CER | WER | search hit-rate |
+|---|---|---|---|---|
+| word list vs greedy | IAM-OnDB | -1.04 [-1.44, -0.60] | -3.9 [-6.4, -1.0] | +9.8 [+7.1, +12.3] |
+| word list vs xournalpp-htr | IAM-OnDB | -8.6 [-12.4, -5.2] | -19.1 [-28.8, -10.7] | +10.3 [+5.2, +15.7] |
+| word list vs Tesseract (line) | IAM-OnDB | -34.9 [-42.9, -26.9] | -54.4 | +54.0 [+44.4, +62.8] |
+| word list vs greedy | BRUSH | -0.05 [-0.16, +0.04] | no clear difference | +1.5 [+1.0, +2.2] |
+
+(percentage points). On IAM-OnDB the word list is better than greedy, xournalpp-htr and Tesseract on
+all three numbers (every interval shown excludes 0). On BRUSH it finds more search words but the CER
+difference is not clear. Median time per IAM-OnDB line in the eval harness (render + recognise +
+decode, 4 jobs): 9 ms; the decoding alone ~1.2 ms per line at width 8.
+
+Greedy stays the default: the decoder needs a word list (English only; the 50k list is ~0.85 MB, ~240
+KB gzipped), and its weights were chosen on mostly-BRUSH validation lines. Turn it on
+(`--decoder beam`) for English prose, where it finds about 10 more search words in every 100.
+
 How to read these:
 - CER is strict (case and punctuation count). The search hit-rate is the share of distinct words of 4+
   letters in each form that appear, as whole words, in that form's recognised text. WER above 100%
@@ -70,10 +104,11 @@ How to read these:
   between them.
 - For context only (different, larger test split): on the official IAM-OnDB test set, Carbune et al.
   2020 (IJDAR) report 11.5% CER for Graves et al.'s BLSTM, and 5.9% for their own model without a
-  language model, 4.0% with one. This model is in the same class as published BLSTM-CTC recognisers,
-  not state of the art.
-- Not measured yet: confidence intervals (`--ci`, `compare`), handwriting written in Trilium itself
-  (docs/native-set.md), and decoding with a word list.
+  language model, 4.0% with one. This model (7.0% greedy, 5.9% with a unigram word list, on a
+  different and smaller split) is in the same range as published BLSTM-CTC recognisers, not state of
+  the art.
+- Not measured yet: handwriting written in Trilium itself (docs/native-set.md). The greedy rows above
+  have no intervals printed here; the word-list rows and the paired differences do.
 - The trained weights are not published: BRUSH and IAM-OnDB are licensed for non-commercial research
   only.
 
@@ -366,7 +401,8 @@ JavaScript port: `docs/decoding.md`.
     python -m trilium_hwr decode-tune --model models/mix1/model.int8.onnx --iamondb ./data/mix1 \
         --lexicon ./data/lexicon-en-50k.tsv --jobs 4                      # validation lines only; prints the test command
     python -m trilium_hwr eval --model models/mix1/model.int8.onnx --iamondb ./data/graves-split --splits ./data/graves-split \
-        --part test --decoder beam --lexicon ./data/lexicon-en-50k.tsv --beam-width 8 --lm-weight 0.5 --word-bonus 2 --ci   # the printed values
+        --part test --decoder beam --lexicon ./data/lexicon-en-50k.tsv --beam-width 8 --lm-weight 0.35 --word-bonus 3 \
+        --oov-penalty 2.5 --ci   # the values decode-tune printed for the mix1 int8 model (results above)
 
 `decode-tune` refuses test parts. It runs the model once over the validation lines, then tries every
 lm-weight x word-bonus x oov-penalty (default 6 x 5 x 2) at width 16 and keeps the lowest CER (within

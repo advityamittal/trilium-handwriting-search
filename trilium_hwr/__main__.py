@@ -16,7 +16,7 @@
   python -m trilium_hwr features-check --iamondb ./data/iamondb --splits DIR --part train [--augment-preview 6]
   python -m trilium_hwr recognise note.json|export.zip [--baseline tesseract-line | --model m.onnx]
   python -m trilium_hwr bench model.onnx [--int8]
-  python -m trilium_hwr js-fixture model.onnx [--int8] --out js-check [--iamondb DIR --splits DIR --part test]
+  python -m trilium_hwr js-fixture model.onnx [--int8] --out js-check [--iamondb DIR --splits DIR --part test] [--notes]
       [--decoder beam --lexicon L ...]
       then: cd js && npm ci && node ort-check.mjs ../js-check   (same scores in onnxruntime-node / -web?)
             node decode-check.mjs ../js-check                  (with --decoder beam: same text from js/decode.mjs?)
@@ -568,6 +568,12 @@ def cmd_js_fixture(args) -> int:
             from .jscheck import fixture_scores, read_fixture, write_decoder_fixture
             written.append(write_decoder_fixture(fixture_scores(read_fixture(written[-1])), decoder, Path(args.out),
                                                  models[-1].name, source))
+        if args.notes:            # v0.43.0: the whole recogniser, note JSON -> text, with the last model
+            from .jscheck import form_pages, write_note_fixtures
+            from .onnx_model import OnnxCtcLine
+            line_items, forms, note_source = _note_fixture_sources(args)
+            rec = OnnxCtcLine(Path(args.out) / models[-1].name, decoder=decoder)
+            written.extend(write_note_fixtures(rec, line_items, form_pages(forms), Path(args.out), note_source))
     except (RecogniserUnavailable, evaluate.DataError, FileNotFoundError, ValueError) as e:
         print(f"cannot write fixtures: {e}")
         return 2
@@ -577,7 +583,36 @@ def cmd_js_fixture(args) -> int:
     print(f"next: cd js && npm ci && node ort-check.mjs {Path(args.out).resolve()}")
     if decoder is not None:
         print(f"      node decode-check.mjs {Path(args.out).resolve()}   (decoder: {decoder.describe()}, scores of {models[-1].name})")
+    if args.notes:
+        how = decoder.describe() if decoder is not None else "greedy decoding"
+        print(f"      node e2e-check.mjs {Path(args.out).resolve()} [--web]    (lines: strokes -> text, {models[-1].name}, {how})")
+        print(f"      node note-check.mjs {Path(args.out).resolve()} [--web]   (whole notes: note JSON -> lines -> text)")
     return 0
+
+
+def _note_fixture_sources(args):
+    """js-fixture --notes: the lines for e2e-check (the first --limit lines, 0 = all) and the forms
+    whose pages become notes for note-check (every form of the part), from --iamondb, or else from
+    synthetic font ink (4 writers x 10 lines; a parity check only, never a result)."""
+    if args.iamondb:
+        items, _ = evaluate.iamondb_items(Path(args.iamondb), Path(args.splits or args.iamondb), args.part)
+        items = [it for it in items if it.strokes]
+        source = f"{args.part} part of {args.iamondb}"
+    else:
+        from .ink import Stroke
+        from .synthetic import make_lines
+        synth, _ = make_lines(4, 10, seed=0)
+        items = [evaluate.Item(id=l.line_id, group=l.form_id, text=l.text,
+                               strokes=[Stroke(points=[(x, y, 0.5) for x, y in s], width=1.0) for s in l.strokes])
+                 for l in synth]
+        source = "synthetic font ink (4 writers x 10 lines, seed 0): a parity check, not handwriting"
+    if not items:
+        raise ValueError(f"no lines with ink in {source}")
+    forms: dict[str, list] = {}
+    for it in sorted(items, key=lambda it: it.id):
+        forms.setdefault(it.group, []).append([[tuple(p) for p in s.points] for s in it.strokes])
+    line_items = items if args.limit == 0 else items[:args.limit]
+    return line_items, sorted(forms.items()), source
 
 
 def cmd_rescore(args) -> int:
@@ -800,7 +835,10 @@ def build_parser() -> argparse.ArgumentParser:
     j.add_argument("--iamondb", help="take real line inputs from this IAM-OnDB-shaped folder (default: random rows)")
     j.add_argument("--splits", help="its task lists (default: the --iamondb folder)")
     j.add_argument("--part", default="test")
-    j.add_argument("--limit", type=int, default=20, help="lines to take (default 20)")
+    j.add_argument("--limit", type=int, default=20, help="lines to take (default 20; 0 = every line)")
+    j.add_argument("--notes", action="store_true",
+                   help="also write lines + notes fixtures for js/e2e-check.mjs and js/note-check.mjs (v0.43.0): "
+                        "the whole recogniser in JavaScript, note JSON -> text, with the last model and the decoder")
     j.add_argument("--decoder", choices=("greedy", "beam"), default="greedy",
                    help="beam: also write a decoder fixture for js/decode-check.mjs (v0.41.0), with the flags below")
     j.add_argument("--lexicon", help="with --decoder beam: word list from make-lexicon")

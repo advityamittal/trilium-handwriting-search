@@ -55,7 +55,7 @@ text. The file has no date inside, so the same wordfreq version gives the same f
 `68b792c8f2ec86502bfcdda6f81a926fa487adc94248f7731002a49c021013f1` (336,470 bytes, 96,301 gzipped).
 The file is not committed (data/ is git-ignored).
 
-## A JavaScript port (v0.41.0: the decoder)
+## A JavaScript port (v0.41.0: the decoder; v0.43.0: the whole recogniser)
 The condition set for starting it was met in v0.40.0: on the held-out IAM-OnDB writers the paired CER
 difference (word list minus greedy) is -1.04 points with a 95% writer interval of [-1.44, -0.60], and
 the search hit-rate rose 9.8 points.
@@ -80,3 +80,8 @@ the search hit-rate rose 9.8 points.
    see what it costs.
 4. Latency: decode time per line is printed by `decode-tune` (ms/line) and by `decode-check.mjs`; it
    adds to the model's ~2-5 ms per line.
+5. Done (v0.43.0): the rest of the line in JavaScript (stroke features, the model through onnxruntime-node
+   or onnxruntime-web, then this decoder) and whole notes; README, "Using it from JavaScript". With the
+   word list, int8 in onnxruntime-web is the one runtime/model pair whose text isn't identical to Python's
+   (4 of 458 test lines): its scores drift further than the other three pairs', and this decoder reads
+   the scores, not only the best class.

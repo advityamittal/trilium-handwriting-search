@@ -1,12 +1,16 @@
-"""BRUSH (BRown University Stylus Handwriting) -> labelled strokes: a second, held-out test set.
+"""BRUSH (BRown University Stylus Handwriting) -> labelled strokes (since v0.32.0 the training data, via brush_train.py).
 
 Why: IAM-OnDB's test writers are new people, but the same pen, the same whiteboard and the same
 kind of text as training. BRUSH is 27,649 online handwriting lines by 170 other writers, written
 with a stylus on a tablet (Kotani, Tellex, Tompkin, "Generating Handwriting via Decoupled Style
 Descriptors", ECCV 2020). Running the IAM-OnDB-trained recogniser on it answers "does it read
 writing it has never seen anything like?" - closer to a Trilium user with a stylus.
-Decision (2026-12-11): BRUSH is a held-out TEST set only, pre-registered in eval.md before any BRUSH data was seen.
-Nothing here feeds `train`; there is no --brush flag on it on purpose.
+Decision (2026-12-11): BRUSH as a held-out TEST set only.
+SUPERSEDED 2026-12-13 (v0.32.0): IAM-OnDB's only host serves an expired TLS
+certificate (since 2026-07-29), so BRUSH became the TRAINING set too, split by writer.
+`brush_train.py` (`brush-as-iamondb`) uses this reader to write BRUSH out shaped like IAM-OnDB, and
+that folder feeds `train`/`eval`/`run`. This module still has no `train` flag of its own; `--brush`
+on `eval`/`run` scores the whole of BRUSH and is NOT a held-out test once BRUSH writers are in training.
 
 Format (README of github.com/brownvc/decoupled-style-descriptors @ 5eeaec0, read 2026-12-11):
   BRUSH/{writer_id}/{drawing_id}             one pickled list [sentence, drawing, label]

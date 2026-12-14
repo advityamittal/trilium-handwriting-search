@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Callable, Protocol
@@ -137,6 +138,23 @@ XHTR_CAVEAT = ("xournalpp-htr's word detector and recogniser were trained on IAM
                "Trilium-native set")
 
 
+def use_headless_matplotlib(environ=None) -> None:
+    """Make matplotlib draw without a window, before xournalpp_htr is imported (v0.34.1).
+
+    xournalpp_htr draws each word with matplotlib's pyplot. On macOS the default backend is the
+    window-based "macosx", which refuses to make a figure outside the main thread, and `eval --jobs N`
+    reads lines in worker threads: the first full xournalpp-htr run on the author's Mac
+    (2026-12-13) failed on every line with "RuntimeError: Cannot create a GUI FigureManager outside
+    the main thread using the MacOS backend". The rerun with MPLBACKEND=Agg worked. xournalpp_htr
+    only turns drawings into arrays, so the windowless "Agg" backend changes nothing it reads.
+    MPLBACKEND is read when matplotlib is imported; if matplotlib is already imported, switch it."""
+    environ = os.environ if environ is None else environ
+    environ["MPLBACKEND"] = "Agg"
+    mpl = sys.modules.get("matplotlib")
+    if mpl is not None:
+        mpl.use("Agg", force=True)
+
+
 class XournalppHtrLine:
     """The handwriting recognition that ships for Xournal++ (github.com/PellelNitram/xournalpp_htr),
     run on one text line of ink: its stroke-based word detector groups the line's strokes into
@@ -156,7 +174,8 @@ class XournalppHtrLine:
     - `exact=True`: their own `compute_predictions` on a one-page `StrokesDocument` per line
       (reloads the models every line: slow, but nothing of ours in between).
     Their renderer uses matplotlib's global pyplot state, so lines are read one at a time even
-    when the eval runs several jobs.
+    when the eval runs several jobs, and matplotlib is set to its windowless Agg backend before
+    their package is imported (see use_headless_matplotlib).
 
     xournalpp_htr is GPL-2.0 and is not part of this repository: install it yourself
     (requirements-xhtr.txt); its models download from huggingface.co on first use, from revision
@@ -172,6 +191,7 @@ class XournalppHtrLine:
         if line_pt <= 0:
             raise ValueError("--xhtr-line-pt must be positive")
         if modules is None:
+            use_headless_matplotlib()
             try:
                 from xournalpp_htr import documents, inference_models, models
             except ImportError as e:

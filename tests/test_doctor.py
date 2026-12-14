@@ -42,6 +42,17 @@ def test_mps_check():
     assert doctor.check_mps(importer_without("torch")) is None
 
 
+def test_mps_on_macos_below_15_says_use_the_cpu():
+    """v0.32.1: torch 2.15's MPS crashed on macOS 14.6 (the author's Mac) although it reported 'available' (2026-12-13)."""
+    mps = SimpleNamespace(is_available=lambda: True, is_built=lambda: True)
+    torch = lambda name: SimpleNamespace(backends=SimpleNamespace(mps=mps))  # noqa: E731
+    darwin = lambda: "Darwin"  # noqa: E731
+    c = doctor.check_mps(torch, system=darwin, mac_ver=lambda: ("14.6", ("", "", ""), "arm64"))
+    assert c.status == "NOTE" and "crashed" in c.detail and c.fix.startswith("add --device cpu")
+    assert doctor.check_mps(torch, system=darwin, mac_ver=lambda: ("15.1", ("", "", ""), "arm64")).status == "OK"
+    assert doctor.check_mps(torch, system=lambda: "Linux", mac_ver=lambda: ("", ("", "", ""), "")).status == "OK"
+
+
 def test_tesseract_missing_without_english_data_and_ready(tmp_path):
     assert doctor.check_tesseract(which=lambda b: None).status == "MISSING"
 
@@ -258,6 +269,10 @@ def test_ready_data_points_at_run_as_the_next_command():
     checks[names.index("torch")] = Check("MISSING", "torch")
     assert "next:" not in report(checks, "./data/iamondb", None)
     assert "next:" not in report([Check("OK", n) for n in names] + [Check("NOTE", "xournalpp_htr", "not installed")], None, None)
+    # v0.32.1: on a macOS where torch's MPS is known to crash, the suggested command trains on the CPU
+    checks[names.index("torch")] = Check("OK", "torch")
+    crashed = checks + [Check("NOTE", "torch device mps", "reported available, but torch 2.15's MPS crashed on macOS 14.6")]
+    assert "--stride4 --device cpu --dry-run" in report(crashed, "./data/brush-iamondb", None).splitlines()[-1]
 
 
 # v0.30.0: torch 2.15.0 / onnxruntime 1.32.0 have Mac wheels only for Apple silicon on macOS 14+ (PyPI, 2026-12-11)

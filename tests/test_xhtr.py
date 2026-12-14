@@ -1,6 +1,8 @@
 """The xournalpp-htr baseline adapter, run against stand-ins shaped like xournalpp_htr's own API
 (models.py, documents.py and inference_models.py, read at commit 7af3212). Plumbing only: the
 real package and its models are not installed here, so nothing in this file measures accuracy."""
+import os
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -13,7 +15,7 @@ from test_iamondb import make_db
 from trilium_hwr import evaluate
 from trilium_hwr.__main__ import main
 from trilium_hwr.baselines import (XHTR_CAVEAT, XHTR_PIPELINE, RecogniserUnavailable,
-                                   XournalppHtrLine, get_baseline)
+                                   XournalppHtrLine, get_baseline, use_headless_matplotlib)
 from trilium_hwr.ink import Stroke
 
 GREEDY = "2026-11-03_online_word_detector_hub_simple_htr_ondb"
@@ -116,6 +118,38 @@ def test_not_installed_says_how_to_install(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_xhtr)
     with pytest.raises(RecogniserUnavailable, match="requirements-xhtr.txt"):
         XournalppHtrLine()
+
+
+def test_headless_matplotlib_sets_agg_and_switches_an_imported_matplotlib(monkeypatch):
+    # v0.34.1: on macOS the default "macosx" backend refused figures in eval's worker threads.
+    env = {"MPLBACKEND": "macosx"}
+    use_headless_matplotlib(env)
+    assert env["MPLBACKEND"] == "Agg"
+    calls = []
+    monkeypatch.setitem(sys.modules, "matplotlib", SimpleNamespace(use=lambda *a, **kw: calls.append((a, kw))))
+    use_headless_matplotlib({})
+    assert calls == [(("Agg",), {"force": True})]
+
+
+def test_matplotlib_is_headless_before_xournalpp_htr_is_imported(monkeypatch):
+    import builtins
+    real = builtins.__import__
+    seen = []
+    models, documents, inference = fake_modules()
+    package = SimpleNamespace(models=models, documents=documents, inference_models=inference)
+
+    def spy(name, *a, **kw):
+        if name == "xournalpp_htr":
+            seen.append(os.environ.get("MPLBACKEND"))
+            return package
+        return real(name, *a, **kw)
+    monkeypatch.setenv("MPLBACKEND", "macosx")   # what a Mac user's shell may carry; restored after the test
+    monkeypatch.delitem(sys.modules, "matplotlib", raising=False)
+    monkeypatch.setattr(builtins, "__import__", spy)
+    rec = XournalppHtrLine()
+    monkeypatch.undo()
+    assert seen == ["Agg"]
+    assert len(rec.recognise_line([bar(10), bar(15), bar(60)]).split()) == 2   # it still reads
 
 
 def test_pipeline_and_size_are_checked():

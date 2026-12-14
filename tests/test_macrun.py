@@ -32,7 +32,7 @@ def names(steps):
 def test_plan_follows_ship_order_and_skips_what_is_not_installed(tmp_path):
     steps = macrun.plan(args(tmp_path), BARE)
     assert names(steps) == ["doctor", "iamondb-check", "features-check", "device-check", "eval-tesseract-line", "eval-tesseract-page",
-                            "xhtr-exact-20", "xhtr-20", "xhtr-parity", "eval-xhtr", "train", "eval-model", "bench",
+                            "xhtr-exact-20", "xhtr-20", "xhtr-parity", "eval-xhtr", "train", "eval-model", "compare-model-tesseract", "bench",
                             "eval-model-int8", "js-fixture", "ort-check", "bundle-check"]
     by = {s.name: s for s in steps}
     assert all("xournalpp_htr not installed" in by[n].skip for n in ("xhtr-exact-20", "xhtr-20", "xhtr-parity", "eval-xhtr"))

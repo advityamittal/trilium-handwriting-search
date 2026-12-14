@@ -108,7 +108,14 @@ def check_packages(importer=importlib.import_module) -> list[Check]:
     return out
 
 
-def check_mps(importer=importlib.import_module) -> Check | None:
+# v0.32.1: torch 2.15.0 reports MPS available on macOS 14.6 (a MacBook Air M3) but crashes on the first real step
+# (NSException `-[MPSNDArray arrayViewWithShape:strides:]: unrecognized selector`, caught by `run`'s
+# device-check, 2026-12-13). Seen on 14.6 only; flagged for every macOS below 15 because the missing
+# selector is a macOS framework call, not something a 14.x point release is known to add.
+MPS_MIN_MACOS = (15,)
+
+
+def check_mps(importer=importlib.import_module, system=platform.system, mac_ver=platform.mac_ver) -> Check | None:
     """Training on Apple silicon needs a PyTorch build with MPS; None when PyTorch isn't installed."""
     try:
         torch = importer("torch")
@@ -116,6 +123,17 @@ def check_mps(importer=importlib.import_module) -> Check | None:
         return None
     try:
         if torch.backends.mps.is_available():
+            if system() == "Darwin":
+                release = mac_ver()[0] or "?"
+                try:
+                    ver = tuple(int(x) for x in release.split(".")[:2])
+                except ValueError:
+                    ver = (0,)
+                if ver < MPS_MIN_MACOS:
+                    return Check("NOTE", "torch device mps",
+                                 f"reported available, but torch 2.15's MPS crashed on macOS 14.6 (2026-12-13) and this is "
+                                 f"macOS {release}; train on the CPU (~7 min/epoch on an M3 with BRUSH)",
+                                 "add --device cpu to `run` (device-check would stop on the crash anyway)")
             return Check("OK", "torch device mps", "available (train --device mps)")
         built = torch.backends.mps.is_built()
     except Exception:
@@ -427,6 +445,7 @@ def report(checks: list[Check], iamondb: str | None, native: str | None, init: s
     if iamondb and ready["train"] and ready["eval --baseline tesseract-line / tesseract-page"]:
         # --stride4: decided 2026-12-11 - the Mac run also trains the stride-4
         # recogniser last and scores both on val1; --pretrain stays out (v0.31.1).
-        lines.append(f"next: python -m trilium_hwr run --iamondb {iamondb} --stride4 --dry-run   (then without --dry-run: "
+        cpu = " --device cpu" if (m := by.get("torch device mps")) is not None and "crashed" in m.detail else ""
+        lines.append(f"next: python -m trilium_hwr run --iamondb {iamondb} --stride4{cpu} --dry-run   (then without --dry-run: "
                      "the whole session, one SUMMARY.txt)")
     return "\n".join(lines)

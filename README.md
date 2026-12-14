@@ -4,7 +4,7 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.36.0 adds `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+Status: v0.37.0 adds the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
 v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
 2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
 follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
@@ -23,8 +23,59 @@ a check that the exported model gives the same scores in JavaScript (`js-fixture
 a pre-flight check of the computer and the data (`doctor`), a one-minute check that training works on the Mac's GPU with the CPU's numbers and how long an epoch takes (`device-check`, v0.28.0; training itself ~7.7x faster on the CPU since v0.28.0, same numbers), the whole Mac session as one resumable command with one summary to paste back (`run`, v0.26.0; training resumes from its last finished epoch, `train --resume`, v0.27.0), optional training-time augmentation (`train --augment`, off by default, ranges settable with `--aug-*`) with a picture preview of it (`features-check --augment-preview`), and scoring (`score.py`, pair-coded: strict CER/WER and a per-note search hit-rate).
 The recogniser (`trilium_hwr/model.py`, new in v0.16.0): a bidirectional LSTM over the pen
 movements, trained with CTC (design and reasons:
-see the module docstring). It has only been trained on synthetic font ink as a pipeline check;
-no model has been trained on real handwriting yet, and there are no results yet.
+see the module docstring). Trained on real handwriting since 2026-12-13; test numbers are in
+"Results" below.
+
+## Results (2026-12-14)
+The model: the stride-4 recogniser (conv + 3 x BiLSTM 128 + CTC, ~1.0 M parameters, greedy decoding,
+no word list), trained on BRUSH (135 writers), then fine-tuned on BRUSH + IAM-OnDB lines (IAM train
+x3, with augmentation; `mix-iamondb`). The best epoch was picked on validation writers only; each test
+set was scored once. The int8 file is 1.05 MB and reads a 400-point line in ~1.6 ms on one Apple M3
+core (fp32 4.29 MB, ~3.2 ms).
+
+IAM-OnDB lines, 21 held-out writers (458 lines, no writer and no line text shared with training;
+from the public Graves-preprocessed copy, writer ids recovered from DeepWriting; the split was made by
+a one-off script that `graves-as-iamondb --deepwriting` doesn't reproduce exactly yet, fix in progress):
+
+| recogniser | CER | WER | search hit-rate |
+|---|---|---|---|
+| this model, int8 | **7.0%** | 28.7% | **71.9%** |
+| this model, fp32 | 6.9% | 28.5% | 72.3% |
+| same model before fine-tuning (BRUSH only), fp32 | 23.0% | 75.3% | 31.7% |
+| xournalpp-htr (trained on IAM-OnDB) | 14.6% | 43.9% | 71.4% |
+| Tesseract, line by line on rendered ink | 40.8% | 79.2% | 27.7% |
+
+BRUSH, 20 held-out writers (3,580 lines):
+
+| recogniser | CER | WER | search hit-rate |
+|---|---|---|---|
+| this model, int8 | **1.9%** | 10.8% | **91.9%** |
+| this model, fp32 | 1.9% | 10.8% | 91.8% |
+| same model before fine-tuning (BRUSH only), fp32 | 2.4% | 13.6% | 89.0% |
+| xournalpp-htr | 33.2% | 107.1% | 36.9% |
+| Tesseract, line by line on rendered ink | 45.2% | 118.8% | 19.5% |
+
+How to read these:
+- CER is strict (case and punctuation count). The search hit-rate is the share of distinct words of 4+
+  letters in each form that appear, as whole words, in that form's recognised text. WER above 100%
+  means more wrong words were output than the reference has.
+- BRUSH has every writer write the same phrase sets, so 92% of its test lines repeat the text of a
+  training line (written by someone else). The BRUSH number flatters; the IAM-OnDB table, with no
+  shared text, is the honest one. Near-duplicates: 4 of the 458 IAM test lines have at least half
+  their word 4-grams somewhere in the training text.
+- xournalpp-htr's models were trained on IAM-OnDB (all writers), so in the IAM-OnDB table it is
+  probably not held out; on BRUSH it is. It reads rendered word images, so it doesn't use stroke order.
+  Tesseract is the engine behind Trilium's OCR, here run on rendered, cut-out lines.
+- Training data and augmentation changed together in the fine-tune, so the gain can't be split
+  between them.
+- For context only (different, larger test split): on the official IAM-OnDB test set, Carbune et al.
+  2020 (IJDAR) report 11.5% CER for Graves et al.'s BLSTM, and 5.9% for their own model without a
+  language model, 4.0% with one. This model is in the same class as published BLSTM-CTC recognisers,
+  not state of the art.
+- Not measured yet: confidence intervals (`--ci`, `compare`), handwriting written in Trilium itself
+  (docs/native-set.md), and decoding with a word list.
+- The trained weights are not published: BRUSH and IAM-OnDB are licensed for non-commercial research
+  only.
 
 ## Layout
 - `trilium_hwr/ink.py` — parse a handwriting note's saved JSON into strokes (port of Trilium's

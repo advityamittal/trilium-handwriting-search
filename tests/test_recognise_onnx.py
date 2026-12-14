@@ -9,6 +9,7 @@ import pytest
 from trilium_hwr.__main__ import main
 from trilium_hwr.charset import Charset
 from trilium_hwr.ink import build_note
+from trilium_hwr.lines import group_lines_geometric
 from trilium_hwr.recognise import format_note, recognise_note
 
 GOLDEN = (Path(__file__).parent / "fixtures" / "golden_hi.json").read_text().strip()
@@ -34,14 +35,21 @@ def row(y, n):
 
 
 def test_recognise_note_joins_lines_top_to_bottom():
-    note = recognise_note(build_note(row(100, 3) + row(20, 2)), Fake(), title="T")
-    assert note.text == "2 strokes\n3 strokes"
-    assert [l.strokes for l in note.lines] == [2, 3] and note.errors == []
+    note = recognise_note(build_note(row(100, 6) + row(20, 5)), Fake(), title="T")
+    assert note.text == "5 strokes\n6 strokes"
+    assert [l.strokes for l in note.lines] == [5, 6] and note.errors == []
+
+
+def test_recognise_note_with_the_geometric_grouping():
+    # rows only 3 and 2 strokes wide: too short for writing order to split, height alone does
+    content = build_note(row(100, 3) + row(20, 2))
+    assert recognise_note(content, Fake(), group=group_lines_geometric).text == "2 strokes\n3 strokes"
+    assert len(recognise_note(content, Fake()).lines) == 1
 
 
 def test_a_failing_line_is_reported_and_the_rest_kept():
-    note = recognise_note(build_note(row(100, 3) + row(20, 2)), Fake(fail_on=2))
-    assert note.text == "3 strokes"
+    note = recognise_note(build_note(row(100, 6) + row(20, 5)), Fake(fail_on=5))
+    assert note.text == "6 strokes"
     assert note.errors == ["RuntimeError: boom"]
     assert "! line error: RuntimeError: boom" in format_note(note)
 
@@ -117,8 +125,12 @@ def test_cli_recognise_with_a_model(tmp_path, capsys):
     model = toy_model(tmp_path / "toy.onnx")
     note = tmp_path / "note.json"
     note.write_text(build_note(row(0, 3) + row(100, 2)))
-    assert main(["recognise", str(note), "--model", str(model)]) == 0
+    assert main(["recognise", str(note), "--model", str(model), "--grouping", "geometric"]) == 0
     out = capsys.readouterr().out
     assert "1 handwriting note(s)" in out and "recogniser: onnx-ctc: toy.onnx" in out
     assert "== note: 2 line(s), 5 pen strokes" in out and "\naa\na\n" in out
+    note.write_text(build_note(row(0, 6) + row(100, 5)))
+    assert main(["recognise", str(note), "--model", str(model)]) == 0
+    out = capsys.readouterr().out
+    assert "== note: 2 line(s), 11 pen strokes" in out and "\naaaaa\naaaa\n" in out
     assert main(["recognise", str(note), "--model", str(tmp_path / "missing.onnx")]) == 2

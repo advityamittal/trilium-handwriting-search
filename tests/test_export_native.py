@@ -13,8 +13,8 @@ from trilium_hwr.trilium_export import HANDWRITING_MIME, iter_handwriting_notes
 GOLDEN = (Path(__file__).parent / "fixtures" / "golden_hi.json").read_text().strip()
 
 
-def line_strokes(y, n_words=3):
-    # n_words short vertical strokes on one row (enough to group as one line)
+def line_strokes(y, n_words=6):
+    # n_words short vertical strokes on one row: wider than 3 stroke heights, as written lines are
     return [[(10.0 * i, y, 0.5), (10.0 * i, y + 10, 0.5)] for i in range(n_words)]
 
 

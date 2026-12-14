@@ -367,7 +367,7 @@ def _add_baseline_flags(p) -> None:
 def cmd_recognise(args) -> int:
     """Each handwriting note -> the text that would be stored as its OCR text."""
     from .ink import InkFormatError
-    from .recognise import format_note, recognise_note
+    from .recognise import GROUPINGS, format_note, recognise_note
     try:
         rec = _recogniser(args)
         notes = iter_handwriting_notes(args.path)
@@ -379,7 +379,7 @@ def cmd_recognise(args) -> int:
     bad = 0
     for note in notes:
         try:
-            print(format_note(recognise_note(note.content, rec, title=note.title)))
+            print(format_note(recognise_note(note.content, rec, title=note.title, group=GROUPINGS[args.grouping])))
         except InkFormatError as e:
             bad += 1
             print(f"== {note.title}: not a readable handwriting note ({e})")
@@ -733,6 +733,10 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--baseline", default="tesseract-line",
                     help="tesseract-line (default), tesseract-page (whole note at once) or xournalpp-htr")
     rc.add_argument("--model", help="an ONNX CTC model instead of a baseline")
+    rc.add_argument("--grouping", choices=("robust", "order", "geometric"), default="robust",
+                    help="how strokes are split into lines: robust (default: writing order, checked against "
+                         "geometry, late corrections put back), order (writing order only) or geometric "
+                         "(height only, for ink whose stroke order means nothing or lists of very short lines)")
     _add_baseline_flags(rc)
     rc.set_defaults(func=cmd_recognise)
     b = sub.add_parser("bench", help="size and CPU latency of an ONNX recogniser")

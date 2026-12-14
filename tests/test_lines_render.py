@@ -1,5 +1,5 @@
 from trilium_hwr.ink import Stroke
-from trilium_hwr.lines import group_lines
+from trilium_hwr.lines import group_lines_geometric as group_lines  # the height-only grouping (v0.6.0-v0.41.x)
 from trilium_hwr.render import render_strokes
 
 

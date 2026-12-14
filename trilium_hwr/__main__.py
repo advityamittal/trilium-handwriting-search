@@ -17,7 +17,9 @@
   python -m trilium_hwr recognise note.json|export.zip [--baseline tesseract-line | --model m.onnx]
   python -m trilium_hwr bench model.onnx [--int8]
   python -m trilium_hwr js-fixture model.onnx [--int8] --out js-check [--iamondb DIR --splits DIR --part test]
+      [--decoder beam --lexicon L ...]
       then: cd js && npm ci && node ort-check.mjs ../js-check   (same scores in onnxruntime-node / -web?)
+            node decode-check.mjs ../js-check                  (with --decoder beam: same text from js/decode.mjs?)
   python -m trilium_hwr train --iamondb ./data/iamondb --splits DIR [--model-module trilium_hwr.model:build] --out models/run1 [--augment] [--init models/synth] [--resume]
       [--aug-slant 0.3 --aug-stretch 0.1 --aug-rotate 0.05 --aug-jitter 0]   (ranges picked with --augment-preview)
   python -m trilium_hwr synth --out ./data/synth --writers 40 --lines-per-writer 50   (font strokes, not handwriting)
@@ -556,7 +558,16 @@ def cmd_js_fixture(args) -> int:
             q = Path(args.out) / (model.stem + ".int8.onnx")
             Path(args.out).mkdir(parents=True, exist_ok=True)
             models.append(quantise_int8(model, q))
+        decoder = None
+        if getattr(args, "decoder", "greedy") == "beam" or any(getattr(args, f, None) is not None for f in DECODER_FLAGS):
+            from .charset import Charset
+            from .onnx_model import charset_path
+            decoder = _decoder(args, Charset.from_json(charset_path(model).read_text(encoding="utf-8")))
         written = write_fixtures(models, inputs, source, Path(args.out))
+        if decoder is not None:   # v0.41.0: the decoder fixture uses the last model's scores (the int8 copy with --int8)
+            from .jscheck import fixture_scores, read_fixture, write_decoder_fixture
+            written.append(write_decoder_fixture(fixture_scores(read_fixture(written[-1])), decoder, Path(args.out),
+                                                 models[-1].name, source))
     except (RecogniserUnavailable, evaluate.DataError, FileNotFoundError, ValueError) as e:
         print(f"cannot write fixtures: {e}")
         return 2
@@ -564,6 +575,8 @@ def cmd_js_fixture(args) -> int:
     for w in written:
         print(f"  {w}")
     print(f"next: cd js && npm ci && node ort-check.mjs {Path(args.out).resolve()}")
+    if decoder is not None:
+        print(f"      node decode-check.mjs {Path(args.out).resolve()}   (decoder: {decoder.describe()}, scores of {models[-1].name})")
     return 0
 
 
@@ -784,6 +797,14 @@ def build_parser() -> argparse.ArgumentParser:
     j.add_argument("--splits", help="its task lists (default: the --iamondb folder)")
     j.add_argument("--part", default="test")
     j.add_argument("--limit", type=int, default=20, help="lines to take (default 20)")
+    j.add_argument("--decoder", choices=("greedy", "beam"), default="greedy",
+                   help="beam: also write a decoder fixture for js/decode-check.mjs (v0.41.0), with the flags below")
+    j.add_argument("--lexicon", help="with --decoder beam: word list from make-lexicon")
+    j.add_argument("--beam-width", type=int, help="with --decoder beam: beams kept per frame (default 16)")
+    j.add_argument("--lm-weight", type=float, help="with --lexicon: weight of the word-list log-probability")
+    j.add_argument("--word-bonus", type=float, help="with --decoder beam: bonus per word")
+    j.add_argument("--oov-penalty", type=float, help="with --lexicon: extra cost of a word not in the list")
+    j.add_argument("--prune", type=float, help="with --decoder beam: per-frame log-probability floor (default -10)")
     j.set_defaults(func=cmd_js_fixture)
     r = sub.add_parser("rescore", help="print the summary of a saved run again (re-scored)")
     r.add_argument("results")

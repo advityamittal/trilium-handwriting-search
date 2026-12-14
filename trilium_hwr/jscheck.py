@@ -9,7 +9,11 @@ and onnxruntime-web and compares: output shapes, the largest score difference, a
 frame's best class (what greedy CTC decoding reads) is the same. It also times one forward pass.
 
 What this is NOT: the Trilium `HandwritingProcessor` (milestone 6, the author's piece). There is no
-feature extraction and no decoding in JavaScript here; the inputs are features computed in Python.
+feature extraction in JavaScript here; the inputs are features computed in Python.
+
+v0.41.0: with `js-fixture --decoder beam ...` it also writes a decoder fixture (write_decoder_fixture):
+each input's model scores, the decoder setting, the word list and the text Python's BeamDecoder gives,
+and js/decode-check.mjs decodes the same scores with js/decode.mjs and compares the text.
 
 Fixture format (JSON, one file per model): float32 arrays are stored as base64 of their
 little-endian bytes, so JavaScript reads back exactly the numbers Python used.
@@ -28,6 +32,7 @@ from . import __version__
 from .features import FEATURES
 
 FORMAT = "trilium-hwr-js-fixture/1"
+DECODER_FORMAT = "trilium-hwr-js-decoder-fixture/1"
 # Lengths (in input points) for random inputs: the export's minimum (2), an odd length (the conv
 # halves the frame rate), and lengths around real lines (synthetic lines: median ~730 points).
 RANDOM_LENGTHS = (2, 3, 101, 400, 1000, 1600)
@@ -141,3 +146,41 @@ def compare(fx: dict, got: dict[str, np.ndarray], atol: float = 1e-3) -> dict:
     ok = not bad_shapes and flips == 0
     return {"ok": ok, "max_abs_diff": worst, "scores_within_atol": worst <= atol, "argmax_flips": flips,
             "frames": frames, "bad_shapes": bad_shapes}
+
+
+def fixture_scores(fx: dict) -> list[tuple[str, np.ndarray]]:
+    """A model fixture's cases as (id, (T', C) scores): the scores Python's onnxruntime gave."""
+    return [(c["id"], unb64(c["scores"], c["scores_shape"])[0]) for c in fx["cases"]]
+
+
+def write_decoder_fixture(cases: list[tuple[str, np.ndarray]], decoder, out_dir: Path, model_name: str,
+                          source: str) -> Path:
+    """For js/decode-check.mjs: every case's (T, C) scores decoded by Python's BeamDecoder.
+    Writes decoder.scores.f32 (float32, little-endian, cases one after another), decoder.fixture.json
+    (alphabet, setting, Python's text per case) and, with a word list, decoder.lexicon.tsv (the
+    file's bytes, so JavaScript reads exactly the list Python read)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    chars = decoder.charset.chars
+    c_count = decoder.charset.num_classes
+    lines, arrays = [], []
+    for case_id, s in cases:
+        s = np.asarray(s, dtype=np.float32)
+        if s.ndim != 2 or s.shape[1] != c_count:
+            raise ValueError(f"{case_id}: scores must be (T, {c_count}), got {s.shape}")
+        arrays.append(s)
+        lines.append({"id": case_id, "T": int(s.shape[0]), "py": decoder.decode(s)})
+    flat = np.concatenate(arrays) if arrays else np.zeros((0, c_count), dtype=np.float32)
+    flat.astype("<f4").tofile(out_dir / "decoder.scores.f32")
+    cfg = decoder.config
+    fx = {"format": DECODER_FORMAT, "trilium_hwr": __version__, "model": model_name, "source": source,
+          "chars": chars, "C": c_count,
+          "config": {"beam_width": cfg.beam_width, "alpha": cfg.alpha, "beta": cfg.beta,
+                     "oov_penalty": cfg.oov_penalty, "prune": cfg.prune},
+          "lexicon": None, "lexicon_sha256": None, "lines": lines}
+    if decoder.lexicon is not None:
+        shutil.copyfile(decoder.lexicon.path, out_dir / "decoder.lexicon.tsv")
+        fx["lexicon"], fx["lexicon_sha256"] = "decoder.lexicon.tsv", decoder.lexicon.sha256
+    path = out_dir / "decoder.fixture.json"
+    path.write_text(json.dumps(fx), encoding="utf-8")
+    return path

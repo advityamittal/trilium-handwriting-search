@@ -4,7 +4,7 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+Status: v0.41.0 adds the word-list decoder in JavaScript (`js/decode.mjs`) and a check that it gives the Python decoder's text line for line (`js-fixture --decoder beam` + `js/decode-check.mjs`; docs/decoding.md). v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
 v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
 2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
 follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
@@ -148,7 +148,9 @@ How to read these:
   -> ~1.0 MB int8 for the recogniser), size + latency benchmark.
 - `trilium_hwr/jscheck.py`, `js/ort-check.mjs`, `js/package.json` — does the exported model give
   the same scores in onnxruntime-node and onnxruntime-web as in Python? (fixtures written in
-  Python, compared in Node; no feature extraction or decoding in JavaScript).
+  Python, compared in Node; ort-check itself extracts no features and decodes nothing).
+- `js/decode.mjs`, `js/decode-check.mjs` — the word-list beam decoder in JavaScript (v0.41.0), and the
+  check that it gives the Python decoder's text for the same model scores (`js-fixture --decoder beam`).
 - `js/bundle-check.mjs` — onnxruntime-node trimmed to one platform: bytes kept per platform, and
   the trimmed copy loaded on its own (optionally beside sherpa-onnx-node) against Python's scores.
 - `trilium_hwr/train.py` — training loop for any CTC model module (contract in the file): CTC
@@ -482,13 +484,19 @@ comes from Python's onnxruntime, so this checks the same file gives the same ans
         [--iamondb ./data/iamondb --splits ./data/iamondb --part test --limit 20]   # default: random rows
     cd js && npm ci && node ort-check.mjs ../js-check      # needs Node 18+; exit 0 = ALL MATCH
 
+With `--decoder beam --lexicon ./data/lexicon-en-50k.tsv` and the decoder flags `eval` takes, `js-fixture`
+also writes a decoder fixture, and `node decode-check.mjs ../js-check` decodes the same model scores with
+`js/decode.mjs` (no dependencies) and compares the text with Python's, line by line (v0.41.0; first run
+on the fine-tuned int8 model's scores: 958 of 958 lines identical, docs/decoding.md).
+
 For each model (fp32, and the int8 copy with `--int8`) and each runtime it prints MATCH or
 MISMATCH: MATCH means every output has the right shape and no frame's best class differs (greedy
 CTC decoding reads only the best class, so the decoded text is identical; a near-tie in Python's
 scores doesn't count). The largest score difference is printed beside it, with a NOTE if it is
 above `--atol` (default 1e-3). Then the median time per line at 1 thread, and how much each
 runtime adds to `node_modules`. It is a
-check, not Trilium code: features are computed in Python, and nothing here decodes text.
+check, not Trilium code: features are computed in Python, and ort-check.mjs decodes nothing (the
+decoder has its own check, `decode-check.mjs`, above).
 
 First run (2026-12-11, cloud box: 2 vCPU Xeon 2.1 GHz, Node 22, Python onnxruntime 1.32.0,
 onnxruntime-node/-web 1.31.1; the full-size recogniser exported untrained, since this checks the

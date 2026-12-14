@@ -8,6 +8,9 @@
   python -m trilium_hwr eval --baseline tesseract-page --iamondb ./data/iamondb --splits DIR --part test
   .venv-xhtr/bin/python -m trilium_hwr eval --baseline xournalpp-htr --native hwr-set.zip   (own environment: requirements-xhtr.txt)
   python -m trilium_hwr eval --model models/run1/model.onnx --brush ./data/brush   (held-out: other writers, stylus tablet)
+  python -m trilium_hwr make-lexicon --out ./data/lexicon-en-50k.tsv   (general English word list; requirements-decode.txt)
+  python -m trilium_hwr decode-tune --model m.onnx --iamondb ./data/mix1 --lexicon ./data/lexicon-en-50k.tsv   (validation only)
+  python -m trilium_hwr eval --model m.onnx ... --decoder beam --lexicon L --beam-width 16 --lm-weight A --word-bonus B
   python -m trilium_hwr rescore results/<run>.jsonl [--novel-text-only] [--ci] [--iamondb <folder>]
   python -m trilium_hwr compare results/A.jsonl results/B.jsonl [--novel-text-only] [--iamondb <folder>]   (A minus B, paired interval)
   python -m trilium_hwr features-check --iamondb ./data/iamondb --splits DIR --part train [--augment-preview 6]
@@ -149,6 +152,8 @@ def cmd_eval(args) -> int:
     if charset is not None:  # characters a CTC model can never output count as errors; say how many
         data = {**data, **alphabet_coverage(charset, [i.text for i in items])}
     meta = evaluate.new_meta(rec, data, args.jobs, args.limit)
+    if getattr(rec, "decoder", None) is not None:
+        meta["decoder"] = rec.decoder.settings()
     results = evaluate.run_pages(rec, items, jobs=args.jobs) if page else evaluate.run(rec, items, jobs=args.jobs)
     if hasattr(rec, "model_files"):  # after the run: models download on first use
         meta["models"] = rec.model_files()
@@ -306,11 +311,36 @@ def _augment_preview(lines, args) -> int:
     return 0
 
 
+DECODER_FLAGS = ("lexicon", "beam_width", "lm_weight", "word_bonus", "oov_penalty", "prune")
+
+
+def _decoder(args, charset):
+    """v0.38.0: --decoder beam [--lexicon FILE --lm-weight A --word-bonus B ...] -> a BeamDecoder;
+    greedy (the default) -> None. Beam flags without --decoder beam are refused, not ignored."""
+    given = [f for f in DECODER_FLAGS if getattr(args, f, None) is not None]
+    if getattr(args, "decoder", "greedy") != "beam":
+        if given:
+            raise ValueError("--" + ", --".join(f.replace("_", "-") for f in given) + " need --decoder beam")
+        return None
+    from .decode import BeamConfig, BeamDecoder, load_lexicon
+    lexicon = load_lexicon(args.lexicon) if args.lexicon else None
+    if lexicon is None and (args.lm_weight or args.oov_penalty):
+        raise ValueError("--lm-weight and --oov-penalty need --lexicon (a word list from make-lexicon)")
+    cfg = BeamConfig(beam_width=args.beam_width if args.beam_width is not None else 16,
+                     alpha=args.lm_weight or 0.0, beta=args.word_bonus or 0.0,
+                     oov_penalty=args.oov_penalty or 0.0, prune=args.prune if args.prune is not None else -10.0)
+    return BeamDecoder(charset, lexicon, cfg)
+
+
 def _recogniser(args):
     """--model PATH (an ONNX CTC model) or --baseline NAME."""
     if getattr(args, "model", None):
         from .onnx_model import OnnxCtcLine
-        return OnnxCtcLine(args.model)
+        rec = OnnxCtcLine(args.model)
+        rec.decoder = _decoder(args, rec.charset)
+        return rec
+    if getattr(args, "decoder", "greedy") != "greedy" or any(getattr(args, f, None) is not None for f in DECODER_FLAGS):
+        raise ValueError("--decoder and the beam flags need --model (an ONNX CTC model)")
     kwargs = {}
     if args.baseline.startswith("tesseract") and args.tesseract:
         kwargs = {"binary": args.tesseract}
@@ -649,6 +679,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "xournalpp-htr (Xournal++'s handwriting recognition; in its own environment, see requirements-xhtr.txt)")
     e.add_argument("--model", help="an ONNX CTC model instead of a baseline (its .charset.json beside it)")
     _add_baseline_flags(e)
+    e.add_argument("--decoder", choices=("greedy", "beam"), default="greedy",
+                   help="with --model: greedy (default) or CTC prefix beam search (v0.38.0)")
+    e.add_argument("--lexicon", help="with --decoder beam: word list from make-lexicon")
+    e.add_argument("--beam-width", type=int, help="with --decoder beam: beams kept per frame (default 16)")
+    e.add_argument("--lm-weight", type=float, help="with --lexicon: weight of the word-list log-probability (from decode-tune)")
+    e.add_argument("--word-bonus", type=float, help="with --decoder beam: bonus per word (from decode-tune)")
+    e.add_argument("--oov-penalty", type=float, help="with --lexicon: extra cost of a word not in the list (from decode-tune)")
+    e.add_argument("--prune", type=float, help="with --decoder beam: per-frame log-probability floor (default -10)")
     e.add_argument("--jobs", type=int, default=4)
     e.add_argument("--limit", type=int, help="only the first N lines by id (smoke runs)")
     e.add_argument("--out", help="where to save hypotheses (.jsonl)")
@@ -773,6 +811,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_graves(sub)
     from .mix import add_parser as add_mix
     add_mix(sub)
+    from .decode import add_parser as add_decode
+    add_decode(sub)
+    from .tune import add_parser as add_tune
+    add_tune(sub)
     m = sub.add_parser("run", help="the whole Mac session in one command: doctor, checks, baselines, train, "
                                    "evals, JS checks; one SUMMARY.txt to paste back")
     m.add_argument("--iamondb", required=True, help="IAM-OnDB root (lineStrokes-all/, ascii-all/)")

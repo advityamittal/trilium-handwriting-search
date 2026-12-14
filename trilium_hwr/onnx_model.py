@@ -5,7 +5,8 @@ This is the shell a trained model drops into; it makes no choice about the model
 - input 0: float32 stroke features, shape (1, T, F) with F = len(features.FEATURES) (dx, dy,
   pen_up from features.line_features); T may be any length (a dynamic axis);
 - output 0: float32 per-frame class scores, shape (1, T', C), C = charset.num_classes, blank at
-  class 0 (logits or log-probabilities: greedy decoding only needs the arg-max);
+  class 0 (logits or log-probabilities: greedy decoding only needs the arg-max; the beam decoder
+  applies log-softmax itself, which leaves log-probabilities unchanged);
 - next to it, `<model>.charset.json` from Charset.to_json() — the alphabet it was trained with.
 
 `bench` reports what Trilium cares about ("Bundle size is very important"): file size, int8
@@ -54,7 +55,7 @@ class OnnxCtcLine:
     name = "onnx-ctc"
 
     def __init__(self, model: str | Path, charset: Charset | None = None, step: float = DEFAULT_STEP,
-                 threads: int = 1):
+                 threads: int = 1, decoder=None):
         self.model = Path(model)
         if charset is None:
             cs = charset_path(self.model)
@@ -62,6 +63,7 @@ class OnnxCtcLine:
                 raise FileNotFoundError(f"{cs} not found: the model's alphabet must sit next to it")
             charset = Charset.from_json(cs.read_text(encoding="utf-8"))
         self.charset, self.step = charset, step
+        self.decoder = decoder   # None: greedy; else a decode.BeamDecoder (v0.38.0, eval --decoder beam)
         self.session = _session(self.model, threads)
         inp = self.session.get_inputs()[0]
         out = self.session.get_outputs()[0]
@@ -81,12 +83,16 @@ class OnnxCtcLine:
         x = line_features(strokes, step=self.step)
         if len(x) == 0:
             return ""
-        return self.charset.decode_greedy(self.scores(x).argmax(axis=-1).tolist())
+        scores = self.scores(x)
+        if self.decoder is not None:
+            return self.decoder.decode(scores)
+        return self.charset.decode_greedy(scores.argmax(axis=-1).tolist())
 
     def describe(self) -> str:
         size = self.model.stat().st_size
+        how = self.decoder.describe() if self.decoder is not None else "greedy decoding"
         return (f"{self.name}: {self.model.name} ({size / 1e6:.2f} MB), {self.charset.num_classes} classes, "
-                f"step {self.step}, onnxruntime {_ort().__version__}, greedy decoding")
+                f"step {self.step}, onnxruntime {_ort().__version__}, {how}")
 
 
 # Which ops get int8 weights. LSTM and MatMul hold ~all of the recogniser's weights; Conv is left in

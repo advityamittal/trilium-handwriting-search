@@ -2,8 +2,8 @@
 
 Id 0 is the CTC blank; characters get ids 1..N in the order given. The alphabet is built from
 the training labels and saved next to the model, so training and recognition can't drift apart.
-Greedy decoding (best class per frame, merge repeats, drop blanks) is the default; whether a
-lexicon/beam decoder is worth its size is pairing item 2.
+Greedy decoding (best class per frame, merge repeats, drop blanks) is the default; the optional
+word-list beam decoder is in decode.py (v0.38.0).
 """
 from __future__ import annotations
 

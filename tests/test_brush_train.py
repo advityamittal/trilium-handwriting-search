@@ -46,3 +46,12 @@ def test_cli_refuses_a_non_empty_out(tmp_path, capsys):
     import pytest
     with pytest.raises(FileExistsError):
         main(["brush-as-iamondb", "--root", str(tmp_path / "b"), "--out", str(out)])
+
+
+def test_run_refuses_brush_steps_on_a_brush_training_folder(tmp_path, capsys):
+    """v0.32.1: `run --brush` on a brush-as-iamondb folder would score training writers as unseen."""
+    make_brush(tmp_path / "b", writers=tuple(str(i) for i in range(5)), per_writer=2)
+    out = tmp_path / "o"
+    convert(tmp_path / "b", out)
+    assert main(["run", "--iamondb", str(out), "--brush", str(tmp_path / "b"), "--out", str(tmp_path / "r"), "--dry-run"]) == 2
+    assert "training writers would be scored as if unseen" in capsys.readouterr().out

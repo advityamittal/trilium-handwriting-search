@@ -8,7 +8,8 @@
   python -m trilium_hwr eval --baseline tesseract-page --iamondb ./data/iamondb --splits DIR --part test
   .venv-xhtr/bin/python -m trilium_hwr eval --baseline xournalpp-htr --native hwr-set.zip   (own environment: requirements-xhtr.txt)
   python -m trilium_hwr eval --model models/run1/model.onnx --brush ./data/brush   (held-out: other writers, stylus tablet)
-  python -m trilium_hwr rescore results/<run>.jsonl
+  python -m trilium_hwr rescore results/<run>.jsonl [--novel-text-only] [--ci] [--iamondb <folder>]
+  python -m trilium_hwr compare results/A.jsonl results/B.jsonl [--novel-text-only] [--iamondb <folder>]   (A minus B, paired interval)
   python -m trilium_hwr features-check --iamondb ./data/iamondb --splits DIR --part train [--augment-preview 6]
   python -m trilium_hwr recognise note.json|export.zip [--baseline tesseract-line | --model m.onnx]
   python -m trilium_hwr bench model.onnx [--int8]
@@ -32,7 +33,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import __version__
-from . import evaluate
+from . import evaluate, intervals
 from .augment import AugmentConfig
 from .baselines import RecogniserUnavailable, get_baseline
 from .brush import AUTHORS_EXCLUDED, iter_drawings
@@ -129,6 +130,16 @@ def cmd_eval(args) -> int:
         return 2
     page = getattr(rec, "unit", "line") == "page"
     charset = getattr(rec, "charset", None)
+    seen = None
+    if getattr(args, "novel_text_only", False):
+        if not args.iamondb:
+            print("--novel-text-only needs --iamondb (the train part's texts come from its task lists)")
+            return 2
+        try:
+            seen = evaluate.part_texts(Path(args.iamondb), Path(args.splits), "train")
+        except (evaluate.DataError, FileNotFoundError) as e:
+            print(f"data problem: {e}")
+            return 2
     if args.limit:  # whole forms/notes for a page recogniser, lines otherwise
         if page:
             keep = {g for g, _ in evaluate.group_items(items)[: args.limit]}
@@ -146,6 +157,10 @@ def cmd_eval(args) -> int:
         f"{label}-{data['set']}-{data.get('part', 'all')}.jsonl")
     evaluate.write_results(out, meta, results)
     print(evaluate.summary(meta, results, str(out)))
+    if seen is not None:
+        print(evaluate.novel_text_summary(meta, results, seen))
+    if getattr(args, "ci", False):
+        print(ci_block(meta, results, seen, args.iamondb))
     return 1 if evaluate.all_failed(results) else 0   # v0.30.0: nothing recognised = a failed step, not a score
 
 
@@ -208,7 +223,7 @@ def cmd_brush_check(args) -> int:
 
 
 def cmd_features_check(args) -> int:
-    """Feature statistics on real lines: input for the model design (pairing item 2)."""
+    """Feature statistics on real lines: input for the model design (design decision, 2026-12-10)."""
     import statistics as st
 
     from .charset import Charset
@@ -252,7 +267,7 @@ def cmd_features_check(args) -> int:
 def _augment_preview(lines, args) -> int:
     """Draw the first --preview-lines lines (by id) as the model sees them, each followed by
     --augment-preview augmented versions, one PNG per line, so the augmentation ranges can be judged
-    by eye before choosing them (pairing item 2). Seeded; the ranges come from the flags."""
+    by eye before choosing them (design decision, 2026-12-10). Seeded; the ranges come from the flags."""
     import re
 
     from .augment import preview
@@ -524,7 +539,78 @@ def cmd_js_fixture(args) -> int:
 
 def cmd_rescore(args) -> int:
     meta, results = evaluate.read_results(Path(args.results))
+    seen = None
+    if args.novel_text_only:
+        if not args.iamondb:
+            print("--novel-text-only needs --iamondb: the IAM-OnDB-shaped folder the run was scored on "
+                  "(its train part's texts are the ones left out)")
+            return 2
+        try:
+            seen = evaluate.part_texts(Path(args.iamondb), Path(args.splits or args.iamondb), "train")
+        except (evaluate.DataError, FileNotFoundError) as e:
+            print(f"data problem: {e}")
+            return 2
     print(evaluate.summary(meta, results, args.results))
+    if seen is not None:
+        print(evaluate.novel_text_summary(meta, results, seen))
+    if args.ci:
+        print(ci_block(meta, results, seen, args.iamondb))
+    return 0
+
+
+def ci_block(meta, results, seen, folder) -> str:
+    """v0.34.0: 95% intervals, printed after the summary (and the unseen-text block), never instead."""
+    if evaluate.all_failed(results):
+        return "interval: NOT SCORED (every line failed before recognition)"
+    if not evaluate.scorer_ready():
+        return "interval: NOT SCORED - trilium_hwr/score.py is unavailable"
+    unit = intervals.cluster_unit(folder)
+    lines = intervals.ci_lines(results, unit, "all " + ("pages" if meta.get("unit") == "page" else "lines"))
+    if seen is not None and meta.get("unit", "line") == "line":
+        lines += intervals.ci_lines(evaluate.novel_text_subset(results, seen), unit, "unseen writers AND unseen text")
+    if unit != "writer":
+        lines.append("  (resampled by form/note: give --iamondb with a brush-as-iamondb folder, or a graves-as-iamondb --deepwriting one, to resample by writer)")
+    return "\n".join(lines)
+
+
+def cmd_compare(args) -> int:
+    """v0.34.0: two saved runs of the same lines, A minus B with a paired 95% interval (same writers drawn)."""
+    a_meta, a = evaluate.read_results(Path(args.a))
+    b_meta, b = evaluate.read_results(Path(args.b))
+    for name, meta, rows in (("A", a_meta, a), ("B", b_meta, b)):
+        if meta.get("unit", "line") != "line":
+            print(f"{name} is a page run: compare needs two line runs (one hypothesis per line)")
+            return 2
+        if evaluate.all_failed(rows):
+            print(f"{name}: every line failed before recognition; nothing to compare")
+            return 2
+    if not evaluate.scorer_ready():
+        print("NOT SCORED - trilium_hwr/score.py is unavailable")
+        return 2
+    seen = None
+    if args.novel_text_only:
+        if not args.iamondb:
+            print("--novel-text-only needs --iamondb: the IAM-OnDB-shaped folder both runs were scored on")
+            return 2
+        try:
+            seen = evaluate.part_texts(Path(args.iamondb), Path(args.splits or args.iamondb), "train")
+        except (evaluate.DataError, FileNotFoundError) as e:
+            print(f"data problem: {e}")
+            return 2
+    unit = intervals.cluster_unit(args.iamondb)
+    print(f"trilium_hwr {__version__} compare  A={args.a}  B={args.b}")
+    try:
+        lines = intervals.compare_lines(a_meta, a, b_meta, b, unit)
+        if seen is not None:
+            lines += intervals.compare_lines(a_meta, evaluate.novel_text_subset(a, seen), b_meta,
+                                             evaluate.novel_text_subset(b, seen), unit,
+                                             "unseen writers AND unseen text")
+    except ValueError as e:
+        print(f"can't compare: {e}")
+        return 2
+    print("\n".join(lines))
+    if unit != "writer":
+        print("  (resampled by form/note: give --iamondb with a brush-as-iamondb folder, or a graves-as-iamondb --deepwriting one, to resample by writer)")
     return 0
 
 
@@ -566,6 +652,12 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--jobs", type=int, default=4)
     e.add_argument("--limit", type=int, help="only the first N lines by id (smoke runs)")
     e.add_argument("--out", help="where to save hypotheses (.jsonl)")
+    e.add_argument("--novel-text-only", action="store_true",
+                   help="also print the score on only the lines whose exact text is in no train line "
+                        "(\"unseen writers AND unseen text\"; needs --iamondb; every line is still run and saved)")
+    e.add_argument("--ci", action="store_true",
+                   help="also print 95%% bootstrap intervals (resampling writers on a brush-as-iamondb folder, "
+                        "else forms/notes; 2000 draws, fixed seed)")
     e.set_defaults(func=cmd_eval)
     fc = sub.add_parser("features-check", help="stroke-feature statistics on real lines (model design input)")
     fsrc = fc.add_mutually_exclusive_group(required=True)
@@ -657,11 +749,30 @@ def build_parser() -> argparse.ArgumentParser:
     j.set_defaults(func=cmd_js_fixture)
     r = sub.add_parser("rescore", help="print the summary of a saved run again (re-scored)")
     r.add_argument("results")
+    r.add_argument("--novel-text-only", action="store_true",
+                   help="also print the score on only the lines whose exact text is in no train line of --iamondb")
+    r.add_argument("--iamondb", help="with --novel-text-only: the IAM-OnDB-shaped folder the run was scored on")
+    r.add_argument("--splits", help="its task lists (default: the --iamondb folder)")
+    r.add_argument("--ci", action="store_true",
+                   help="also print 95%% bootstrap intervals (by writer when --iamondb is a brush-as-iamondb folder)")
     r.set_defaults(func=cmd_rescore)
+    c = sub.add_parser("compare", help="two saved line runs of the same lines: A minus B with a paired 95%% interval")
+    c.add_argument("a")
+    c.add_argument("b")
+    c.add_argument("--novel-text-only", action="store_true",
+                   help="also compare on only the lines whose exact text is in no train line of --iamondb")
+    c.add_argument("--iamondb", help="the IAM-OnDB-shaped folder both runs were scored on (a brush-as-iamondb "
+                                     "folder makes the writer the resampled unit)")
+    c.add_argument("--splits", help="its task lists (default: the --iamondb folder)")
+    c.set_defaults(func=cmd_compare)
     from .devicecheck import add_parser as add_device_check
     add_device_check(sub)
     from .brush_train import add_parser as add_brush_train
     add_brush_train(sub)
+    from .graves import add_parser as add_graves
+    add_graves(sub)
+    from .mix import add_parser as add_mix
+    add_mix(sub)
     m = sub.add_parser("run", help="the whole Mac session in one command: doctor, checks, baselines, train, "
                                    "evals, JS checks; one SUMMARY.txt to paste back")
     m.add_argument("--iamondb", required=True, help="IAM-OnDB root (lineStrokes-all/, ascii-all/)")

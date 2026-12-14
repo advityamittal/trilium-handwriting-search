@@ -161,6 +161,13 @@ def plan(args, have: Have) -> list[Step]:
         return Step(name, [*py, "eval", *flags, *jobs, "--out", str(res / results)], required=required,
                     skip=skip, after=after, results=res / results)
 
+    # v0.33.0: on BRUSH written out by brush-as-iamondb, the test lines mostly repeat training texts
+    # (92.1%, 2026-12-13), so the line evals also print the unseen-text subset beside the full score.
+    novel = ["--novel-text-only"] if (Path(data) / "BRUSH-AS-IAMONDB.json").exists() else []
+    # v0.34.0: every test-part eval also prints 95% bootstrap intervals (by writer on brush-as-iamondb), and
+    # the trained model is compared with tesseract-line on the same lines (paired interval). Decided
+    # 2026-12-13, before any model test number existed.
+    ci = ["--ci"]
     writers = Path(data) / "original-xml-part"
     steps = [
         Step("doctor", [*PY, "doctor", *src]),
@@ -172,9 +179,9 @@ def plan(args, have: Have) -> list[Step]:
         # v0.28.0: training on this device works, gives the CPU's numbers, and how long an epoch takes
         Step("device-check", [*PY, "device-check", *src, "--device", have.device, *mm], blocked=no_torch,
              pick=DEVICE_LINES),
-        ev("eval-tesseract-line", "--baseline", "tesseract-line", *src, "--part", "test",
+        ev("eval-tesseract-line", "--baseline", "tesseract-line", *src, "--part", "test", *novel, *ci,
            results="tesseract-line-test.jsonl"),
-        ev("eval-tesseract-page", "--baseline", "tesseract-page", *src, "--part", "test",
+        ev("eval-tesseract-page", "--baseline", "tesseract-page", *src, "--part", "test", *ci,
            results="tesseract-page-test.jsonl"),
         ev("xhtr-exact-20", "--baseline", "xournalpp-htr", *src, "--part", "test", "--limit", "20", "--xhtr-exact",
            results="xhtr-exact-20.jsonl", required=False, skip=no_xhtr, py=xpy),
@@ -198,9 +205,13 @@ def plan(args, have: Have) -> list[Step]:
     steps += [
         Step("train", [*PY, "train", *src, "--out", str(model_dir), *train_flags, *init], blocked=no_torch,
              pick=TRAIN_LINES),
-        ev("eval-model", "--model", str(model), *src, "--part", "test", results="model-test.jsonl"),
+        ev("eval-model", "--model", str(model), *src, "--part", "test", *novel, *ci, results="model-test.jsonl"),
+        Step("compare-model-tesseract", [*PY, "compare", str(res / "model-test.jsonl"),
+                                         str(res / "tesseract-line-test.jsonl"), *novel, "--iamondb", data, "--splits", splits],
+             required=False, after=("eval-model", "eval-tesseract-line")),
         Step("bench", [*PY, "bench", str(model), "--int8"]),
-        ev("eval-model-int8", "--model", str(int8), *src, "--part", "test", results="model-int8-test.jsonl"),
+        ev("eval-model-int8", "--model", str(int8), *src, "--part", "test", *novel, *ci,
+           results="model-int8-test.jsonl"),
         Step("js-fixture", [*PY, "js-fixture", str(model), "--int8", "--out", str(out / "js-check"), *src,
                             "--part", "test"], required=False, skip=no_js),
         Step("ort-check", ["node", "ort-check.mjs", str((out / "js-check").resolve())], cwd=JS_DIR,
@@ -249,6 +260,17 @@ def stride4_conflict(args) -> str | None:
     if args.model_module != DEFAULT_MODEL_MODULE:
         return (f"--stride4 compares {DEFAULT_MODEL_MODULE} at stride 2 and 4; it can't be combined with "
                 f"--model-module {args.model_module}")
+    return None
+
+
+def brush_conflict(args) -> str | None:
+    """v0.32.1: --brush scores the WHOLE of BRUSH as a held-out set. When --iamondb is a `brush-as-iamondb`
+    folder, 135 of those writers are in training, so that score would be contaminated: refuse it. The
+    writer-disjoint BRUSH test part is already the main test (steps eval-model / eval-tesseract-*)."""
+    if getattr(args, "brush", None) and (Path(args.iamondb) / "BRUSH-AS-IAMONDB.json").exists():
+        return (f"--brush can't be used when --iamondb {args.iamondb} is BRUSH written out by brush-as-iamondb: "
+                "its training writers would be scored as if unseen. The BRUSH test writers are already the test "
+                "part of this run; drop --brush.")
     return None
 
 
@@ -454,7 +476,7 @@ def cmd_run(args, have: Have | None = None, runner=_process) -> int:
     if not Path(args.iamondb).is_dir():
         print(f"{args.iamondb} is not a folder (unpack IAM-OnDB there first; `doctor --iamondb` says what's missing)")
         return 2
-    conflict = stride4_conflict(args)
+    conflict = stride4_conflict(args) or brush_conflict(args)
     if conflict:
         print(conflict)
         return 2

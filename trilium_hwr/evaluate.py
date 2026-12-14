@@ -34,7 +34,7 @@ from . import __version__, score
 from .baselines import Recogniser, format_model_files
 from .ink import Stroke
 from .brush import iter_drawings
-from .iamondb import assign_by_lists, iter_samples, load_split_lists
+from .iamondb import LINE_ID, assign_by_lists, iter_samples, load_split_lists, parse_csr_lines
 from .native import NativeSetMismatch, label_note, load_sentences
 from .trilium_export import iter_handwriting_notes
 
@@ -296,3 +296,67 @@ def without_authors_excluded(data: dict, results: list[Result]) -> list[str]:
             f"(helper.py; no reason given): strict CER {s['cer']:.4f}  WER {s['wer']:.4f}  "
             f"search hit-rate {h['rate']:.1%} ({len(rest)} drawings). The full-set number above is "
             f"the pre-registered one."]
+
+
+# --- v0.33.0: the unseen-text subset ------------------------------------------------------------
+# BRUSH has every writer write the same common words and phrase sets, so a writer-disjoint split is
+# not text-disjoint: measured 2026-12-13 on the brush-as-iamondb folder, 3,298 of the 3,580 test
+# lines (92.1%) have their exact text in some training line. The all-lines CER then measures
+# "unseen writers, BRUSH text"; the lines whose text is in no training line measure "unseen writers
+# AND unseen text", the number that says something about real notes. Decided before any test
+# result existed (eval.md, 2026-12-13): report both, the subset with its line count beside it.
+
+def part_texts(root: Path, splits: Path, part: str = "train") -> set[str]:
+    """The label text of every line in one listed part, read from the ascii (CSR) files only, so
+    no stroke file is parsed. A task list may name forms (every CSR line of the form) or single
+    lines. Texts are compared exactly as parse_csr_lines gives them (stripped; case kept)."""
+    parts = load_split_lists(Path(splits))
+    if part not in parts:
+        raise DataError(f"part {part!r} not found; the lists give {sorted(parts)}")
+    listed = parts[part]
+    texts: set[str] = set()
+    for txt in Path(root).rglob("*.txt"):
+        if "ascii" not in txt.parts:
+            continue
+        labels = parse_csr_lines(txt.read_text(encoding="utf-8", errors="replace"))
+        if txt.stem in listed:
+            texts.update(labels)
+            continue
+        for n, label in enumerate(labels, 1):
+            line_id = f"{txt.stem}-{n:02d}"
+            if line_id in listed and LINE_ID.match(line_id):
+                texts.add(label)
+    if not texts:
+        raise DataError(f"no labelled {part} lines under {root} (ascii files named in its task list)")
+    return texts
+
+
+def novel_text_subset(results: list[Result], seen: set[str]) -> list[Result]:
+    """The results whose reference text is in no line of `seen` (exact match after a strip)."""
+    return [r for r in results if r.ref.strip() not in seen]
+
+
+def novel_text_summary(meta: dict, results: list[Result], seen: set[str], part: str = "train") -> str:
+    """The score on the unseen-text lines, printed AFTER the all-lines summary, never instead of it."""
+    head = "unseen writers AND unseen text"
+    if meta.get("unit", "line") != "line":
+        return (f"{head}: not available for a page recogniser (one hypothesis per page can't be split "
+                f"into lines); use the line recogniser's run (e.g. tesseract-line) for the like-for-like number")
+    if all_failed(results):
+        return f"{head}: NOT SCORED (every line failed before recognition)"
+    keep = novel_text_subset(results, seen)
+    lines = [f"{head}: {len(keep)} of {len(results)} lines have a text that is in no {part} line "
+             f"({len(results) - len(keep)} share their exact text with a {part} line)"]
+    if not keep:
+        lines.append("  no line left to score")
+        return "\n".join(lines)
+    scored, hits = score_results(keep), hit_rate_by_group(keep)
+    if scored is None:
+        lines.append("  NOT SCORED - trilium_hwr/score.py is unavailable")
+        return "\n".join(lines)
+    lines.append(f"  strict CER {scored['cer']:.4f}  WER {scored['wer']:.4f}  ({scored['ref_chars']} reference "
+                 f"chars, {scored['ref_words']} words, {len(keep)} lines)")
+    lines.append(f"  search hit-rate {hits['rate']:.1%}  ({hits['hits']}/{hits['queries']} distinct words of >= 4 "
+                 f"letters, counting only these lines, {hits['groups']} forms/notes)")
+    lines.append(f"  small subset: always give the line count ({len(keep)}) beside this number")
+    return "\n".join(lines)

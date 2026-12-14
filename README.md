@@ -4,8 +4,14 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.31.1 — reader for Trilium's saved ink format, line grouping, rendering, IAM-OnDB
-adapter (writer-independent splits), a BRUSH reader (a second, held-out test set; v0.22.0), Trilium export reader, the Trilium-native test set
+Status: v0.36.0 adds `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
+2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
+follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
+windowless Agg backend, so `eval --jobs N` works on macOS. v0.33.0 adds the "unseen writers
+AND unseen text" score (`--novel-text-only`, below); v0.34.0 adds 95% intervals that resample writers
+(`--ci`) and a paired model-vs-baseline comparison (`compare`), below. Reader for Trilium's saved ink format, line grouping, rendering, IAM-OnDB
+adapter (writer-independent splits), a BRUSH reader (v0.22.0) and `brush-as-iamondb` (v0.32.0), Trilium export reader, the Trilium-native test set
 (sentence list + checker), the eval harness with two Tesseract baselines (the engine behind
 Trilium's OCR: each line on its own, or each whole form/note at once) and the handwriting
 recognition that ships for Xournal++ (`xournalpp-htr`, optional), the model-independent training plumbing (stroke
@@ -29,14 +35,20 @@ no model has been trained on real handwriting yet, and there are no results yet.
 - `trilium_hwr/iamondb.py` — IAM-OnDB lines -> strokes + labels (timing dropped), official
   task lists or a writer map for writer-independent splits.
 - `trilium_hwr/brush.py` — BRUSH (Brown University stylus handwriting, 170 writers) -> strokes +
-  sentences, read with an unpickler that only accepts NumPy arrays: a second, held-out test set,
-  never used for training.
+  sentences, read with an unpickler that only accepts NumPy arrays.
+- `trilium_hwr/brush_train.py` — `brush-as-iamondb` (v0.32.0): BRUSH written out shaped like IAM-OnDB,
+  split by writer (pre-registered seed 20261213), so it is the training, validation and test data.
+- `trilium_hwr/graves.py` — `graves-as-iamondb` (v0.35.0): the Graves 6000 IAM-OnDB lines shaped like
+  IAM-OnDB, all as test, or with recovered writer ids split by writer and text (seed 20261213).
+- `trilium_hwr/mix.py` — `mix-iamondb` (v0.36.0): several IAM-OnDB-shaped folders -> one training
+  folder (train x repeat per source, val1 once, no test part).
 - `trilium_hwr/trilium_export.py` — handwriting notes out of a Trilium export zip.
 - `trilium_hwr/native.py`, `native_sentences.txt`, `docs/native-set.md` — the Trilium-native
   test set: 100 lines written in Trilium, paired with their sentences.
 - `trilium_hwr/baselines.py` — baseline recognisers (`tesseract-line`, `tesseract-page`,
   `xournalpp-htr`).
 - `trilium_hwr/evaluate.py` — run a recogniser over a test set, save every hypothesis, score.
+- `trilium_hwr/intervals.py` — 95% bootstrap intervals resampling writers, and the paired comparison (v0.34.0).
 - `trilium_hwr/features.py` — strokes -> (dx, dy, pen-up) rows, resampled by distance, size-normalised.
 - `trilium_hwr/charset.py` — the CTC alphabet (blank = 0) and greedy decoding.
 - `trilium_hwr/dataset.py` — lines -> examples, padded batches grouped by length.
@@ -82,15 +94,56 @@ there and its checkpoint fits the model (loaded on the CPU, the same check `trai
 wrong folder or another `--model-module` shows up before IAM-OnDB loads). Since v0.20.0 every
 `train` run records its `--model-module`, `--init` and version in `config.json`.
 
-## The whole Mac session in one command (v0.26.0; final flags v0.31.1)
-    python -m trilium_hwr run --iamondb ./data/iamondb --stride4 --dry-run   # the steps, and what would be skipped
-    python -m trilium_hwr run --iamondb ./data/iamondb --stride4             # then the real thing (hours: training)
+## The whole Mac session in one command (v0.26.0; final flags v0.31.1; BRUSH as training data v0.32.0)
+IAM-OnDB can't be downloaded right now: its only host (fki.tic.heia-fr.ch) has served an expired TLS
+certificate since 2026-07-29, and we don't download around a broken certificate. So since v0.32.0 BRUSH
+is the training data (decided 2026-12-13), split by writer before training (seed
+20261213: 135 train / 15 val1 / 20 test writers), and written out shaped like IAM-OnDB so every command
+below runs on it unchanged:
+
+    python -m trilium_hwr brush-as-iamondb --root ./data/brush --out ./data/brush-iamondb   # once; prints the split
+    python -m trilium_hwr doctor --iamondb ./data/brush-iamondb --splits ./data/brush-iamondb
+    python -m trilium_hwr run --iamondb ./data/brush-iamondb --stride4 --dry-run   # the steps, and what would be skipped
+    python -m trilium_hwr run --iamondb ./data/brush-iamondb --stride4             # then the real thing (hours: training)
+
+On macOS below 15 add `--device cpu` (and use a new `--out`, e.g. `runs/brush1-cpu`): torch 2.15's MPS
+reported "available" on macOS 14.6 but crashed on the first step (2026-12-13); `doctor` says so since
+v0.32.1. Never add `--brush` here: BRUSH's own writers are in training, and `run` refuses it (v0.32.1).
+If IAM-OnDB's host is fixed, the original command (`--iamondb ./data/iamondb`) still works and IAM-OnDB
+comes back as a second test set.
+
+**Writer-disjoint is not text-disjoint (v0.33.0).** BRUSH has every writer write the same common words
+and phrase sets, so 3,298 of the 3,580 test lines (92.1%) have their exact text in some training line
+(measured 2026-12-13, before any test result). The all-lines test CER therefore means "unseen writers,
+BRUSH text". The 282 test lines whose text is in no training line give "unseen writers AND unseen
+text", the number that says more about real notes (small n: always quote the line count with it).
+Decided before results: report both. On a `brush-as-iamondb` folder, `run` adds `--novel-text-only`
+to eval-tesseract-line, eval-model and eval-model-int8, which print the subset after the full score.
+For a run made before v0.33.0, re-score the saved hypotheses (nothing is re-run):
+
+    python -m trilium_hwr rescore runs/brush1-cpu/results/model-test.jsonl --novel-text-only --iamondb ./data/brush-iamondb
+    python -m trilium_hwr rescore runs/brush1-cpu/results/tesseract-line-test.jsonl --novel-text-only --iamondb ./data/brush-iamondb
+
+**How sure is each number? (v0.34.0).** The test set is 20 writers, and one writer's lines share a hand,
+so lines are not independent. `--ci` (on `eval` and `rescore`) prints a 95% bootstrap interval that
+resamples WRITERS: draw 20 writers with replacement, recompute the corpus CER / WER / hit-rate from their
+summed counts, 2,000 times, fixed seed 20261213; the interval is the 2.5th to 97.5th percentile. With
+`--novel-text-only` it also prints the interval on the unseen-text lines. `compare A B` puts two saved
+line runs of the same lines side by side: A minus B, with an interval where the same writers are drawn
+for both runs in every draw (a paired bootstrap), and how often A came out better. That is the honest
+form of "the model beats Tesseract": a difference with its interval. The writer is the resampled unit
+only on a `brush-as-iamondb` folder (pass it as `--iamondb`); elsewhere the unit is the form/note, and the
+output says which. Decided 2026-12-13, before any model test number existed. `run` adds `--ci` to the
+test-part evals and a `compare-model-tesseract` step. For a run made before v0.34.0:
+
+    python -m trilium_hwr rescore runs/brush1-cpu/results/model-test.jsonl --ci --novel-text-only --iamondb ./data/brush-iamondb
+    python -m trilium_hwr compare runs/brush1-cpu/results/model-test.jsonl runs/brush1-cpu/results/tesseract-line-test.jsonl --novel-text-only --iamondb ./data/brush-iamondb
 
 The flags are final (2026-12-11; they can
 reverse them): `--stride4` yes, `--pretrain` no. Why: stride 2 vs 4 scored on the same val1 lines is a
 fair, cheap speed/accuracy trade-off (one extra training, last, optional, ~45% of the main training's
 time by the cloud ratio); synthetic pre-training is unproven on real ink and would stretch the one Mac
-session. If the session also has BRUSH: add `--brush ./data/brush` (a held-out test set only).
+session. (Until v0.32.0, with IAM-OnDB as training data, `--brush ./data/brush` added BRUSH as a held-out test set.)
 
 `run` (trilium_hwr/macrun.py) runs the commands of this README in order, each as its own process:
 `doctor`, `iamondb-check` (with `--writers` when `original-xml-part/` is inside the data folder),
@@ -168,11 +221,12 @@ in two parts. The task lists are the "IAM-OnDB-t1" set descriptors (`trainset.tx
 `testset_v.txt`, `testset_t.txt`, `testset_f.txt`, one form id per line), offered with the task
 on the download page rather than in the main file list.
 
-### BRUSH: a second, held-out test set (optional, v0.22.0)
+### BRUSH: a second, held-out test set (v0.22.0; superseded by BRUSH as training data in v0.32.0)
+Kept for when IAM-OnDB is the training data again; with a `brush-as-iamondb` folder, BRUSH's test part is the test set.
 IAM-OnDB's test writers are new people, but on the same whiteboard pen with the same kind of text.
 BRUSH (Kotani, Tellex, Tompkin, ECCV 2020; github.com/brownvc/decoupled-style-descriptors) is
 27,649 lines by 170 other writers, written with a stylus on a tablet - closer to a Trilium user.
-It is only ever a test set here: `train` has no `--brush` flag. Licence: non-commercial research
+With IAM-OnDB training it is only a test set: `train` has no `--brush` flag. Licence: non-commercial research
 only (cite the paper); download the 566.6 MB zip from the link in their README and unzip it to
 `./data/brush` (so that `./data/brush/BRUSH/<writer>/<drawing>` exists). Its files are Python
 pickles; `brush.py` reads them with an unpickler that refuses anything but NumPy arrays.
@@ -191,6 +245,46 @@ The BRUSH authors' own code (`helper.py` at 5eeaec0) leaves 17 drawings out, wit
 it finds, and a BRUSH eval prints, on a line starting "beside it", the score without them, never
 instead of the full one. If the two differ by much, those drawings are worth a look.
 
+### IAM-OnDB lines from the Graves copy: a cross-dataset test, and more writers to train on (v0.35.0)
+IAM-OnDB's own download host has served an expired certificate since 2026-07-29, so these lines come from
+a public copy: `data/strokes.npy` + `data/sentences.txt` of github.com/swechhasingh/Handwriting-synthesis
+(6,000 lines in the Graves 2013 preprocessing, points of [pen-up, dx, dy]; sha256 f5666678...7d48 and
+35a7dd9c...a876, which the command checks and prints). IAM-OnDB's terms (non-commercial research) apply;
+nothing from it is in this repository. Conversion: cumulative sums x 20, y flipped (the copy stores y
+pointing up), a pen-up of 1 ends the stroke at that point. Read with the arrays-only unpickler.
+
+    git clone --depth 1 https://github.com/swechhasingh/Handwriting-synthesis ./data/graves-src
+    python -m trilium_hwr graves-as-iamondb --strokes ./data/graves-src/data/strokes.npy \
+        --sentences ./data/graves-src/data/sentences.txt --out ./data/graves6000 --check-overlap ./data/brush-iamondb
+    python -m trilium_hwr eval --model models/run1/model.onnx --iamondb ./data/graves6000
+
+Without writer ids, every line is test data, 8 consecutive lines per form ("note"); intervals then
+resample forms, not writers. The copy is shuffled across writers, so to TRAIN on some of it, writer ids
+come from DeepWriting (Aksan et al. 2018, CC BY-NC-SA 4.0, built from IAM-OnDB): a line's writers are
+the subjects whose DeepWriting sample has exactly the same text. Add `--deepwriting ./data/deepwriting`
+(the folder with its .npz files) and the lines are split by writer (40 test / 12 val1 / rest train,
+seed 20261213); a line is used only if all its possible writers fall in one part, and train/val1 drop
+any text that is also in a later part. Writer codes are m00, m01, ... so the folder can sit beside a
+`brush-as-iamondb` one (a00..b69) in one training set; intervals on it resample writers.
+`GRAVES-AS-IAMONDB.json` records the hashes, the match counts, the split and every line's source index.
+
+### One training folder from several (v0.36.0)
+To fine-tune on BRUSH and the IAM-OnDB lines together (the 2026-12-14 run, "mix1": BRUSH train once +
+IAM train three times; best epoch picked on BRUSH val1 + IAM val):
+
+    python -m trilium_hwr mix-iamondb --source ./data/brush-iamondb 1 --source ./data/graves-split 3 --out ./data/mix1
+    python -m trilium_hwr train --iamondb ./data/mix1 --splits ./data/mix1 --init <stride-4 run> \
+        --model-module trilium_hwr.model:build_stride4 --out models/mix1 --augment
+
+Each `--source` is a folder and how many times its train part goes in (default 1). Repeated forms are
+copied byte for byte under a suffixed form id (m05-000, m05-000a, m05-000b); val1 goes in once; the
+test parts are NOT copied (score on each source's own folder). It refuses form ids two sources share,
+label/line-file count mismatches, and any mix whose train part would hold a val1/test label of a source
+whose own train part held none (so a text-disjoint split stays text-disjoint). A source like BRUSH,
+whose own train already repeats most test texts, is reported, not refused. `MIX-IAMONDB.json` records
+the sources (with their marker files' sha256), the repeats, the counts, the overlap report and where
+every form came from.
+
 ## Run the eval
 Needs the `tesseract` program (macOS: `brew install tesseract`).
 
@@ -198,6 +292,7 @@ Needs the `tesseract` program (macOS: `brew install tesseract`).
     python -m trilium_hwr eval --baseline tesseract-line --native hwr-set.zip
     python -m trilium_hwr eval --baseline tesseract-page --iamondb ./data/iamondb --splits ./data/iamondb --part test
     python -m trilium_hwr rescore results/tesseract-line-iamondb-test.jsonl
+    python -m trilium_hwr rescore results/<run>.jsonl --novel-text-only --iamondb ./data/brush-iamondb   # + lines with unseen text
 
 ### The Xournal++ baseline (optional)
 Xournal++ has a maintained handwriting-recognition project
@@ -218,6 +313,13 @@ numpy 1.26.4 (what xournalpp_htr's own uv.lock uses) has wheels up to Python 3.1
 Our package runs there too (its tests pass under numpy 1.26.4; only train/bench need the main
 environment). `run` finds `.venv-xhtr` in the current folder by itself (or `--xhtr-python PATH`) and
 runs just the xournalpp-htr steps with that Python.
+
+On macOS (v0.34.1): xournalpp_htr draws each word with matplotlib, whose default macOS backend
+refuses to make a figure outside the main thread, and `eval --jobs N` reads lines in worker threads.
+The first full run on the author's Mac (2026-12-13) failed on every line with "Cannot create a GUI
+FigureManager outside the main thread using the MacOS backend". The adapter now sets matplotlib to
+its windowless Agg backend before importing xournalpp_htr; nothing it reads changes (the drawings
+only become arrays). Older versions: run with `MPLBACKEND=Agg`.
 
 Each line is scaled to 28 pt (`--xhtr-line-pt`) and read with their default stroke pipeline
 (online word detector, SimpleHTR-OnDB, beam search towards their word list); words come back

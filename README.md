@@ -4,7 +4,7 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+Status: v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
 v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
 2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
 follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
@@ -35,7 +35,8 @@ core (fp32 4.29 MB, ~3.2 ms).
 
 IAM-OnDB lines, 21 held-out writers (458 lines, no writer and no line text shared with training;
 from the public Graves-preprocessed copy, writer ids recovered from DeepWriting; the split was made by
-a one-off script, whose procedure `graves-as-iamondb --deepwriting` follows since v0.39.0):
+a one-off script; since v0.39.0 `graves-as-iamondb --deepwriting` reproduces it, with a split.json
+byte-identical to the script's on the real files):
 
 | recogniser | CER | WER | search hit-rate |
 |---|---|---|---|
@@ -366,8 +367,8 @@ rebuild a folder from a split you already have (and see whether this command's o
         --split-file ./old/split.json --out ./data/graves-split
 
 The new procedure is tested against a line-for-line restatement of the one-off script on hand-made
-data; the run on the real files (expected: 4,213 / 109 / 458 lines, 21 test writers with lines) is
-still to be done. Writer codes are m00, m01, ... so the folder can sit beside a
+data, and was checked on the real files (2026-12-14): 4,213 / 109 / 458 lines, 21 test writers with
+lines, and a split.json byte-identical to the one-off script's. Writer codes are m00, m01, ... so the folder can sit beside a
 `brush-as-iamondb` one (a00..b69) in one training set; intervals on it resample writers.
 `GRAVES-AS-IAMONDB.json` records the hashes, the match counts, the split and every line's source index.
 

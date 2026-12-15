@@ -15,6 +15,8 @@
   python -m trilium_hwr compare results/A.jsonl results/B.jsonl [--novel-text-only] [--iamondb <folder>]   (A minus B, paired interval)
   python -m trilium_hwr features-check --iamondb ./data/iamondb --splits DIR --part train [--augment-preview 6]
   python -m trilium_hwr recognise note.json|export.zip [--baseline tesseract-line | --model m.onnx]
+  python -m trilium_hwr pages --model m.onnx --iamondb DIR [--part test] [--decoder beam --lexicon L ...] [--ci]
+      (the page test: whole pages of each form, three line groupings, simulated late corrections)
   python -m trilium_hwr bench model.onnx [--int8]
   python -m trilium_hwr js-fixture model.onnx [--int8] --out js-check [--iamondb DIR --splits DIR --part test] [--notes]
       [--decoder beam --lexicon L ...]
@@ -692,6 +694,58 @@ def cmd_compare(args) -> int:
     return 0
 
 
+def cmd_pages(args) -> int:
+    """v0.44.0: the page test (trilium_hwr/pages.py), one command: each form of a part as one page, at each
+    line spacing and late-stroke share, read with each line grouping; page CER, hit-rate, pages split right."""
+    from .pages import format_report, report_json, run_page_test
+    try:
+        pitches = [float(v) for v in args.pitch.split(",")]
+        lates = [float(v) for v in args.late.split(",")]
+        groupings = [g.strip() for g in args.grouping.split(",")]
+    except ValueError:
+        print("--pitch and --late take comma-separated numbers, e.g. --pitch 1.0,1.25,1.5 --late 0,0.02")
+        return 2
+    if any(p <= 0 for p in pitches) or any(not 0 <= l < 1 for l in lates):
+        print("--pitch values must be above 0 and --late values in [0, 1)")
+        return 2
+    try:
+        rec = _recogniser(args)
+        items, data = evaluate.iamondb_items(Path(args.iamondb), Path(args.splits or args.iamondb), args.part)
+    except (RecogniserUnavailable, evaluate.DataError, FileNotFoundError, ValueError) as e:
+        print(str(e))
+        return 2
+    if getattr(rec, "unit", "line") == "page":
+        print("pages needs a line recogniser (--model, tesseract-line or xournalpp-htr): it compares line groupings")
+        return 2
+    if args.limit:
+        keep = {g for g, _ in evaluate.group_items(items)[: args.limit]}
+        items = [i for i in items if i.group in keep]
+    if not items:
+        print("no lines to build pages from")
+        return 2
+    unit = intervals.cluster_unit(args.iamondb)
+    unit = "writer" if unit == "writer" else "form"
+    print(f"trilium_hwr {__version__} pages: {args.part} part of {args.iamondb}, {rec.describe()}")
+    try:
+        report = run_page_test(rec, items, pitches, lates, groupings)
+    except ValueError as e:
+        print(str(e))
+        return 2
+    print(f"{report['pages']} pages / {report['lines']} lines (one page per form; built pages: left-aligned, "
+          f"one line every pitch x median line height; late = share of strokes moved to the end of the writing order)")
+    print("\n".join(format_report(report, groupings, ci=args.ci, unit=unit)))
+    if args.out:
+        import json
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        meta = evaluate.new_meta(rec, data, 1, args.limit)
+        if getattr(rec, "decoder", None) is not None:
+            meta["decoder"] = rec.decoder.settings()
+        out.write_text(json.dumps({"meta": meta, **report_json(report)}, indent=1), encoding="utf-8")
+        print(f"saved: {out}")
+    return 0
+
+
 AUG_DEFAULTS = AugmentConfig()
 
 
@@ -774,6 +828,30 @@ def build_parser() -> argparse.ArgumentParser:
                          "(height only, for ink whose stroke order means nothing or lists of very short lines)")
     _add_baseline_flags(rc)
     rc.set_defaults(func=cmd_recognise)
+    pg = sub.add_parser("pages", help="the page test: each form as one page, line groupings x spacing x late strokes")
+    pg.add_argument("--iamondb", required=True, help="an IAM-OnDB-shaped folder (e.g. a graves-as-iamondb --deepwriting one)")
+    pg.add_argument("--splits", help="its task lists (default: the --iamondb folder)")
+    pg.add_argument("--part", default="test", help="which listed part (default: test)")
+    pg.add_argument("--baseline", default="tesseract-line", help="a line baseline instead of --model")
+    pg.add_argument("--model", help="an ONNX CTC model (its .charset.json beside it)")
+    _add_baseline_flags(pg)
+    pg.add_argument("--decoder", choices=("greedy", "beam"), default="greedy", help="with --model: greedy (default) or beam")
+    pg.add_argument("--lexicon", help="with --decoder beam: word list from make-lexicon")
+    pg.add_argument("--beam-width", type=int, help="with --decoder beam: beams kept per frame (default 16)")
+    pg.add_argument("--lm-weight", type=float, help="with --lexicon: weight of the word-list log-probability")
+    pg.add_argument("--word-bonus", type=float, help="with --decoder beam: bonus per word")
+    pg.add_argument("--oov-penalty", type=float, help="with --lexicon: extra cost of a word not in the list")
+    pg.add_argument("--prune", type=float, help="with --decoder beam: per-frame log-probability floor (default -10)")
+    pg.add_argument("--pitch", default="1.0,1.25,1.5", help="line spacings in median line heights (default 1.0,1.25,1.5)")
+    pg.add_argument("--late", default="0,0.02,0.05",
+                    help="shares of strokes moved to the end of the writing order (default 0,0.02,0.05)")
+    pg.add_argument("--grouping", default="robust,order,geometric",
+                    help="groupings to compare (default robust,order,geometric; with --ci the first is compared with the rest)")
+    pg.add_argument("--limit", type=int, help="only the first N forms (smoke runs)")
+    pg.add_argument("--ci", action="store_true",
+                    help="also print the first grouping minus each other one, page CER, with a paired 95%% interval")
+    pg.add_argument("--out", help="save per-page counts (.json)")
+    pg.set_defaults(func=cmd_pages)
     b = sub.add_parser("bench", help="size and CPU latency of an ONNX recogniser")
     b.add_argument("model")
     b.add_argument("--lengths", default="100,400,1000", help="sequence lengths in points (comma-separated)")

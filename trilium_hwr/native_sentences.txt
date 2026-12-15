@@ -1,5 +1,8 @@
-# Trilium-native test set: 5 blocks of 20 lines. Write block N in a handwriting note titled
-# hwr-set-0N, one line per row, in this order. Lines starting with '#' are not written.
+# Trilium-native test set. Write block N in a handwriting note titled hwr-set-0N, one line per
+# row, in this order. Lines starting with '#' are not written.
+# Blocks 1-5: sentences, 20 each. Blocks 6-7 (list): short list rows, written as a list.
+# Block 8 (corrections): [word] = leave a gap, write the word in after the whole note is done;
+# ~word~ = write the word, strike it through with one line, then carry on.
 # Written for this project (no third-party text); mixes note-taking words, names, numbers,
 # dates, punctuation and capitals so search terms of every kind appear.
 ## block 1
@@ -107,3 +110,36 @@ Version 3.2.1 fixes the crash
 Wake up at 6:45, gym at 7:15
 Chapter 9, question 17 (b)
 Inventory: 48 chairs, 12 tables
+## block 6 (list)
+Groceries
+- oat milk
+- 6 eggs
+- spinach
+- rice (2 kg)
+- apples
+- dish soap
+- coffee beans
+- sourdough bread
+- olive oil
+## block 7 (list)
+To do this week
+1. file taxes
+2. call Mum
+3. fix the bike
+4. book flights
+5. pay rent
+6. clean the fridge
+7. reply to Jo
+8. renew insurance
+9. gym x3
+## block 8 (corrections)
+Send the [final] report to Maria
+Lunch with ~Dan~ Ben on Wednesday
+Charge the [camera] batteries tonight
+The meeting is in room ~12~ 21
+Pick up [fresh] flowers for Grandma
+Buy ~blue~ green paint for the fence
+Check the [tyre] pressure before the trip
+Call ~Tuesday~ Thursday about the lease
+Bring [two] folding chairs on Sunday
+Train leaves at ~8:10~ 8:40 tomorrow

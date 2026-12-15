@@ -293,9 +293,15 @@ def check_native(export: Path) -> Check:
             ok += len(label_note(note, blocks))
         except NativeSetMismatch as e:
             bad.append(str(e))
-    if bad or not ok:
+    if not ok and not any("lines found" in b for b in bad):
         return Check("MISSING", "Trilium-native set", f"{ok} lines paired; " + ("; ".join(bad) or "no hwr-set-0N notes"),
                      "run `python -m trilium_hwr native-check` on it and fix the notes it names")
+    if bad:
+        # v0.45.0: a row count that doesn't match can be the line splitter's mistake, not the writing; `native`
+        # reads notes whole and scores them anyway, only `eval --native` (line by line) needs every note to pair.
+        return Check("NOTE", "Trilium-native set", f"{ok} lines paired; " + "; ".join(bad),
+                     "if every row is written once, leave the note: `native` scores it whole; otherwise fix it "
+                     "(`native-check` names the notes)")
     return Check("OK", "Trilium-native set", f"{ok} lines paired with their sentences")
 
 

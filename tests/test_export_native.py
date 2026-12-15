@@ -72,11 +72,13 @@ def test_single_json_note(tmp_path):
     assert iter_handwriting_notes(p)[0].content == GOLDEN
 
 
-def test_real_sentence_file_has_five_blocks_of_twenty():
+def test_real_sentence_file_has_five_blocks_of_twenty_then_lists_and_corrections():
     blocks = load_sentences()
-    assert sorted(blocks) == [1, 2, 3, 4, 5]
-    assert all(len(v) == 20 for v in blocks.values())
+    assert sorted(blocks) == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert all(len(blocks[n]) == 20 for n in range(1, 6))
+    assert [len(blocks[n]) for n in (6, 7, 8)] == [10, 10, 10]
     assert max(len(s) for v in blocks.values() for s in v) <= 45
+    assert not any(c in s for v in blocks.values() for s in v for c in "[]~")  # marks resolved
 
 
 def test_label_note_pairs_lines_in_order(tmp_path):

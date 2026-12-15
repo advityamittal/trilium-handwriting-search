@@ -134,7 +134,12 @@ def test_native_set(tmp_path):
     good = build_note(sum((line_strokes(40 * k) for k in range(20)), []))
     assert doctor.check_native(make_zip(tmp_path / "ok.zip", [("hwr-set-01", good)])).status == "OK"
     bad = doctor.check_native(make_zip(tmp_path / "bad.zip", [("hwr-set-01", build_note(line_strokes(0)))]))
-    assert bad.status == "MISSING" and "1 lines found" in bad.detail and "native-check" in bad.fix
+    # v0.45.0: a row-count mismatch is a NOTE, not MISSING: `native` scores such a note whole
+    assert bad.status == "NOTE" and "1 lines found" in bad.detail and "`native`" in bad.fix and "native-check" in bad.fix
+    mixed = doctor.check_native(make_zip(tmp_path / "mixed.zip", [("hwr-set-01", good),
+                                                                   ("hwr-set-02", build_note(line_strokes(0)))]))
+    assert mixed.status == "NOTE" and "20 lines paired" in mixed.detail
+    assert doctor.check_native(make_zip(tmp_path / "none.zip", [("Sketch", good)])).status == "MISSING"
     assert doctor.check_native(tmp_path / "missing.zip").status == "MISSING"
 
 

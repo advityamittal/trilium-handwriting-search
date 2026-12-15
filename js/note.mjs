@@ -335,23 +335,50 @@ export function groupLines(strokes, { keep = 2.0, win = 4.0, far = 1.0, minSeed 
 
 export const GROUPINGS = { robust: groupLines, order: groupLinesOrder, geometric: groupLinesGeometric };
 
-/** Whole note -> { text, lines: [{ text, strokes, error }], textBoxes, images }, as recognise.py's
- *  recognise_note: pen strokes (no highlighters) -> lines (top to bottom) -> `recogniser.recogniseLine`
- *  (async or not; takes the line's strokes) -> whitespace collapsed -> non-empty lines joined with
- *  newlines. A line that throws is kept as an empty line with its error, so one bad line never loses
- *  the rest of the note. `group`: groupLines (default), groupLinesOrder or groupLinesGeometric. */
+/** Whole note -> { text, confidence, lines: [{ text, strokes, error, confidence, frames }], textBoxes, images },
+ *  as recognise.py's recognise_note: pen strokes (no highlighters) -> lines (top to bottom) ->
+ *  `recogniser.recogniseLine` (async or not; takes the line's strokes) -> whitespace collapsed ->
+ *  non-empty lines joined with newlines. A line that throws is kept as an empty line with its error, so
+ *  one bad line never loses the rest of the note. With a recogniser that has `recogniseLineWithConfidence`
+ *  (recognise.mjs's LineRecogniser), each line carries the model's confidence and `confidence` is the note's:
+ *  the mean over all its lines' output frames (null if none). `group`: groupLines (default),
+ *  groupLinesOrder or groupLinesGeometric. */
 export async function recogniseNote(content, recogniser, { group = groupLines } = {}) {
   const doc = parseInk(content);
+  const scored = typeof recogniser.recogniseLineWithConfidence === "function";
   const lines = [];
   for (const line of group(penStrokes(doc))) {
-    let text = "", error = null;
+    let text = "", error = null, confidence = null, frames = 0;
     try {
-      text = String(await recogniser.recogniseLine(line.strokes)).split(/\s+/).filter(Boolean).join(" ");
+      let raw;
+      if (scored) ({ text: raw, confidence, frames } = await recogniser.recogniseLineWithConfidence(line.strokes));
+      else raw = await recogniser.recogniseLine(line.strokes);
+      text = String(raw).split(/\s+/).filter(Boolean).join(" ");
     } catch (e) {
       error = `${e?.name ?? "Error"}: ${e?.message ?? e}`.slice(0, 300);
+      confidence = null;
+      frames = 0;
     }
-    lines.push({ text, strokes: line.strokes.length, error });
+    lines.push({ text, strokes: line.strokes.length, error, confidence, frames });
   }
-  return { text: lines.filter((l) => l.text).map((l) => l.text).join("\n"), lines, textBoxes: doc.texts.length,
-    images: doc.images };
+  return { text: lines.filter((l) => l.text).map((l) => l.text).join("\n"), confidence: noteConfidence(lines),
+    lines, textBoxes: doc.texts.length, images: doc.images };
+}
+
+/** recognise.py's NoteText.confidence: lines' confidences weighted by their frames; null if none. */
+export function noteConfidence(lines) {
+  let sum = 0, frames = 0;
+  for (const l of lines) {
+    if (l.confidence === null || l.confidence === undefined || !(l.frames > 0)) continue;
+    sum += l.confidence * l.frames;
+    frames += l.frames;
+  }
+  return frames ? sum / frames : null;
+}
+
+/** For the parity checks: how far a JavaScript confidence is from Python's (Infinity if only one is null). */
+export const CONFIDENCE_TOLERANCE = 1e-4;
+export function confidenceDiff(js, py) {
+  if (js === null || js === undefined || py === null || py === undefined) return (js ?? null) === (py ?? null) ? 0 : Infinity;
+  return Math.abs(js - py);
 }

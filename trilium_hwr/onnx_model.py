@@ -50,6 +50,22 @@ def _session(model: Path, threads: int = 1):
     return ort.InferenceSession(str(model), sess_options=opts, providers=["CPUExecutionProvider"])
 
 
+def line_confidence(scores: np.ndarray) -> float | None:
+    """How sure the model is about a line: the mean over output frames of the best class's
+    probability (softmax of each frame's scores, so logits and log-probabilities give the same
+    number). 1.0 = every frame certain; about 1/C = guessing. It looks at the model's scores only,
+    so it is the same number with greedy decoding and with the word list. None for no frames.
+    Design decision, 2026-12-14: one number per line that an OCR result's `confidence` can hold,
+    cheap (no second decode), the same in Python and js/recognise.mjs. It is NOT calibrated: it
+    says which lines the model found hard, not the share of characters that are right."""
+    s = np.asarray(scores, dtype=np.float64)
+    if s.ndim != 2 or s.shape[0] == 0:
+        return None
+    m = s.max(axis=1, keepdims=True)
+    e = np.exp(s - m)
+    return float(np.mean(1.0 / e.sum(axis=1)))
+
+
 class OnnxCtcLine:
     """A recogniser (same interface as the baselines) backed by an ONNX CTC model."""
     name = "onnx-ctc"
@@ -80,13 +96,20 @@ class OnnxCtcLine:
         return out[0]
 
     def recognise_line(self, strokes: list[Stroke]) -> str:
+        return self.recognise_line_with_confidence(strokes)[0]
+
+    def recognise_line_with_confidence(self, strokes: list[Stroke]) -> tuple[str, float | None, int]:
+        """-> (text, confidence, frames): the text as recognise_line, line_confidence of the scores
+        (None for no ink) and the number of output frames it averaged over (0 for no ink)."""
         x = line_features(strokes, step=self.step)
         if len(x) == 0:
-            return ""
+            return "", None, 0
         scores = self.scores(x)
         if self.decoder is not None:
-            return self.decoder.decode(scores)
-        return self.charset.decode_greedy(scores.argmax(axis=-1).tolist())
+            text = self.decoder.decode(scores)
+        else:
+            text = self.charset.decode_greedy(scores.argmax(axis=-1).tolist())
+        return text, line_confidence(scores), int(scores.shape[0])
 
     def describe(self) -> str:
         size = self.model.stat().st_size

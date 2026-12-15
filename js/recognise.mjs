@@ -26,6 +26,24 @@ export function greedyDecode(scores, T, C, chars) {
   return out;
 }
 
+/** How sure the model is about a line, as onnx_model.py's line_confidence: the mean over frames of
+ *  the best class's probability (softmax of each frame's scores, so logits and log-probabilities
+ *  give the same number); null for no frames. Not calibrated: it ranks lines by how hard the model
+ *  found them, it is not the share of characters that are right. scores: T x C, row-major. */
+export function lineConfidence(scores, T, C) {
+  if (!(T > 0) || !(C > 0)) return null;
+  let total = 0;
+  for (let t = 0; t < T; t++) {
+    const o = t * C;
+    let m = scores[o];
+    for (let c = 1; c < C; c++) if (scores[o + c] > m) m = scores[o + c];
+    let z = 0;
+    for (let c = 0; c < C; c++) z += Math.exp(scores[o + c] - m);
+    total += 1 / z;
+  }
+  return total / T;
+}
+
 /** A model's alphabet file (`<model>.charset.json`, {"blank": 0, "chars": "..."}) -> its characters. */
 export function readCharset(json) {
   const cs = typeof json === "string" ? JSON.parse(json) : json;
@@ -62,10 +80,17 @@ export class LineRecogniser {
 
   /** strokes in writing order (point lists or { points } objects) -> text ("" for no ink). */
   async recogniseLine(strokes) {
+    return (await this.recogniseLineWithConfidence(strokes)).text;
+  }
+
+  /** strokes -> { text, confidence, frames }: the text as recogniseLine, lineConfidence of the
+   *  model's scores (null for no ink) and the number of output frames it averaged over (0 for no ink). */
+  async recogniseLineWithConfidence(strokes) {
     const { data, n } = lineFeatures(strokes, this.step);
-    if (n === 0) return "";
+    if (n === 0) return { text: "", confidence: null, frames: 0 };
     const { scores, T, C } = await this.scores(data, n);
     if (C !== this.chars.length + 1) throw new Error(`model has ${C} output classes but the alphabet needs ${this.chars.length + 1}`);
-    return this.decoder ? this.decoder.decode(scores, T, C) : greedyDecode(scores, T, C, this.chars);
+    const text = this.decoder ? this.decoder.decode(scores, T, C) : greedyDecode(scores, T, C, this.chars);
+    return { text, confidence: lineConfidence(scores, T, C), frames: T };
   }
 }

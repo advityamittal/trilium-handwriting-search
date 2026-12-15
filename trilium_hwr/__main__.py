@@ -17,6 +17,8 @@
   python -m trilium_hwr recognise note.json|export.zip [--baseline tesseract-line | --model m.onnx]
   python -m trilium_hwr pages --model m.onnx --iamondb DIR [--part test] [--decoder beam --lexicon L ...] [--ci]
       (the page test: whole pages of each form, three line groupings, simulated late corrections)
+  python -m trilium_hwr native hwr-set.zip --model m.onnx [--decoder beam --lexicon L ...] [--grouping robust,geometric]
+      (the Trilium-native set, each note read whole: CER, search hit-rate and lines found per note and overall)
   python -m trilium_hwr bench model.onnx [--int8]
   python -m trilium_hwr js-fixture model.onnx [--int8] --out js-check [--iamondb DIR --splits DIR --part test] [--notes]
       [--decoder beam --lexicon L ...]
@@ -109,6 +111,9 @@ def cmd_native_check(args) -> int:
             bad += 1
             print(f"  ??  {e}")
     print(f"labelled lines: {ok}  notes needing a look: {bad}")
+    if bad:
+        print("a note whose row count differs: if every row is written once, the line splitter got it wrong; "
+              "leave it, `native` scores it whole (only `eval --native`, line by line, needs it to pair)")
     return 0 if bad == 0 else 1
 
 
@@ -746,6 +751,47 @@ def cmd_pages(args) -> int:
     return 0
 
 
+def cmd_native(args) -> int:
+    """v0.45.0: the Trilium-native set end to end. Each hwr-set-0N note is read whole, as Trilium would read it
+    (line grouping, then the recogniser), and scored against its block's rows; nothing has to pair line by line."""
+    from .ink import InkFormatError
+    from .native import format_native, native_json, run_native
+    groupings = [g.strip() for g in args.grouping.split(",") if g.strip()]
+    try:
+        rec = _recogniser(args)
+        notes = iter_handwriting_notes(args.export)
+    except (RecogniserUnavailable, FileNotFoundError, ValueError, KeyError) as e:
+        print(str(e))
+        return 2
+    try:
+        report = run_native(rec, notes, groupings)
+    except (ValueError, InkFormatError) as e:
+        print(str(e))
+        return 2
+    print(f"trilium_hwr {__version__} native {args.export}: {len(report['scored'])} set note(s) scored, "
+          f"{rec.describe()}")
+    if not report["scored"]:
+        print("no hwr-set-0N notes to score (docs/native-set.md says how to write and export them)")
+        for title, why in report["skipped"]:
+            print(f"not scored: {title!r}: {why}")
+        return 2
+    print("\n".join(format_native(report, groupings, show_text=args.show_text)))
+    if args.out:
+        import json
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        meta = evaluate.new_meta(rec, {"set": "trilium-native", "export": str(args.export)}, 1, None)
+        if getattr(rec, "decoder", None) is not None:
+            meta["decoder"] = rec.decoder.settings()
+        out.write_text(json.dumps({"meta": meta, **native_json(report)}, indent=1), encoding="utf-8")
+        print(f"saved: {out}")
+    if hasattr(rec, "model_files"):
+        from .baselines import format_model_files
+        for line in format_model_files(rec.model_files()):
+            print(line)
+    return 0
+
+
 AUG_DEFAULTS = AugmentConfig()
 
 
@@ -852,6 +898,25 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also print the first grouping minus each other one, page CER, with a paired 95%% interval")
     pg.add_argument("--out", help="save per-page counts (.json)")
     pg.set_defaults(func=cmd_pages)
+    nv = sub.add_parser("native", help="the Trilium-native set, each note read whole: CER, hit-rate, lines found")
+    nv.add_argument("export", help="Trilium export .zip holding the hwr-set-0N notes (docs/native-set.md)")
+    nv.add_argument("--baseline", default="tesseract-line",
+                    help="tesseract-line (default), tesseract-page (whole note at once) or xournalpp-htr")
+    nv.add_argument("--model", help="an ONNX CTC model instead of a baseline (its .charset.json beside it)")
+    _add_baseline_flags(nv)
+    nv.add_argument("--decoder", choices=("greedy", "beam"), default="greedy", help="with --model: greedy (default) or beam")
+    nv.add_argument("--lexicon", help="with --decoder beam: word list from make-lexicon")
+    nv.add_argument("--beam-width", type=int, help="with --decoder beam: beams kept per frame (default 16)")
+    nv.add_argument("--lm-weight", type=float, help="with --lexicon: weight of the word-list log-probability")
+    nv.add_argument("--word-bonus", type=float, help="with --decoder beam: bonus per word")
+    nv.add_argument("--oov-penalty", type=float, help="with --lexicon: extra cost of a word not in the list")
+    nv.add_argument("--prune", type=float, help="with --decoder beam: per-frame log-probability floor (default -10)")
+    nv.add_argument("--grouping", default="robust",
+                    help="line grouping(s), comma-separated: robust (default), order, geometric; "
+                         "e.g. robust,geometric to compare them on list notes")
+    nv.add_argument("--show-text", action="store_true", help="also print each note's recognised text")
+    nv.add_argument("--out", help="save each note's text and counts (.json)")
+    nv.set_defaults(func=cmd_native)
     b = sub.add_parser("bench", help="size and CPU latency of an ONNX recogniser")
     b.add_argument("model")
     b.add_argument("--lengths", default="100,400,1000", help="sequence lengths in points (comma-separated)")

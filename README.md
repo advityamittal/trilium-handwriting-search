@@ -4,7 +4,7 @@ Research and prototype for making Trilium's handwriting notes searchable: recogn
 into text and store it where Trilium's OCR text already goes, so search finds what you wrote by
 hand. Feature discussion upstream: https://github.com/TriliumNext/Trilium/issues/13102
 
-Status: v0.43.0 runs the whole recogniser in JavaScript: a note's saved JSON in, the text for search out, with the same line splitting, features, model and word-list decoding as Python, and checks that it gives Python's text exactly (`js-fixture --notes` + `js/e2e-check.mjs` + `js/note-check.mjs`; "Using it from JavaScript", below: identical on all 21 held-out writers' pages, about 3 ms per line in Node). v0.42.0 splits whole notes into lines by writing order checked against geometry, and puts strokes added later back where they belong: on whole pages of held-out writers' real handwriting it splits 21 of 21 pages right at every spacing, and with 2% of the strokes added late (simulated corrections) page CER stays within 0.6 points of perfectly split lines (6.0-6.4% with the word list, against 10-15% for the earlier grouping; "Splitting a note into lines", below). v0.41.0 adds the word-list decoder in JavaScript (`js/decode.mjs`) and a check that it gives the Python decoder's text line for line (`js-fixture --decoder beam` + `js/decode-check.mjs`; docs/decoding.md). v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
+Status: v0.44.0 adds `pages`, the page test below ("Splitting a note into lines") as one command: every line spacing, late-stroke share and line grouping, with page CER, search hit-rate, pages split right and the known-lines CER. v0.43.0 runs the whole recogniser in JavaScript: a note's saved JSON in, the text for search out, with the same line splitting, features, model and word-list decoding as Python, and checks that it gives Python's text exactly (`js-fixture --notes` + `js/e2e-check.mjs` + `js/note-check.mjs`; "Using it from JavaScript", below: identical on all 21 held-out writers' pages, about 3 ms per line in Node). v0.42.0 splits whole notes into lines by writing order checked against geometry, and puts strokes added later back where they belong: on whole pages of held-out writers' real handwriting it splits 21 of 21 pages right at every spacing, and with 2% of the strokes added late (simulated corrections) page CER stays within 0.6 points of perfectly split lines (6.0-6.4% with the word list, against 10-15% for the earlier grouping; "Splitting a note into lines", below). v0.41.0 adds the word-list decoder in JavaScript (`js/decode.mjs`) and a check that it gives the Python decoder's text line for line (`js-fixture --decoder beam` + `js/decode-check.mjs`; docs/decoding.md). v0.40.1 notes that `graves-as-iamondb --deepwriting` reproduces the fine-tune's IAM-OnDB split on the real files (split.json byte-identical). v0.40.0 adds the word-list decoder's test results ("Results", below): 5.9% CER and 82% search hit-rate on the held-out IAM-OnDB writers, better than greedy, xournalpp-htr and Tesseract on paired intervals. v0.39.0 made `graves-as-iamondb --deepwriting` use the exact procedure that made the IAM-OnDB split the 2026-12-14 fine-tune was trained and tested on, and adds `--split-file` (below). v0.38.0 added an optional word-list beam decoder (`eval --decoder beam`, below): CTC prefix beam search scored with a general English word list, with its weights chosen on validation lines only (`decode-tune`); greedy decoding stays the default until it is measured on test. v0.37.0 added the first test results ("Results", below): the recogniser fine-tuned on BRUSH + IAM-OnDB lines reads held-out IAM-OnDB writers at 7.0% CER (int8, 1.05 MB) and held-out BRUSH writers at 1.9%. v0.36.0 added `mix-iamondb` (below): several IAM-OnDB-shaped folders mixed into one training folder, with a repeat factor per source, refusing anything that would put a text-disjoint test set's text into training. v0.35.0 added `graves-as-iamondb`: 6,000 IAM-OnDB lines from a public third-party copy, written out as a cross-dataset test set, or (with DeepWriting's writer ids) split by writer AND text so they can be trained on without touching their test writers.
 v0.34.1 — trained on BRUSH, writer-disjoint (v0.32.0, because IAM-OnDB's host certificate expired
 2026-07-29; the first real run on the author's Mac has produced its first test numbers, and a Results section
 follows once the intervals are computed). v0.34.1 makes the xournalpp-htr baseline run with matplotlib's
@@ -157,12 +157,27 @@ points greedy and -1.34 [-2.29, -0.63] with the word list as written; -5.24 [-7.
 - The late strokes are simulated (a random share moved to the end of the writing order); real
   corrections are not random. The pages are built (left-aligned, fixed spacing): no indents, margins,
   drawings, columns or rotated text. Real Trilium pages (docs/native-set.md) are still the deciding
-  test. The page test was run with a one-off script on the author's Mac, not yet a command here.
+  test. The table above came from a one-off script on the author's Mac; since v0.44.0 the same test is
+  one command (below), which builds the pages the same way (checked against a restatement of that
+  script) but has not been re-run on the real files yet.
 - Known limits, seen on hand-made and synthetic ink (not measured on real handwriting): lines of only a
   word or two, as in a list, can be joined with the next line (too narrow to start a line by writing
   order, too few strokes to stand alone); a whole word added later to the right of an earlier line
   stays with the line being written when it was added. Ink whose stroke order means nothing, or a
   list whose rows don't touch, can use the height-only grouping: `recognise --grouping geometric`.
+
+The page test in one command (v0.44.0), on the folder `graves-as-iamondb --deepwriting` writes (one
+form per held-out writer, so the paired interval resamples writers):
+
+    python -m trilium_hwr pages --model m.int8.onnx --iamondb ./data/graves-split --ci --out pages-greedy.json
+    python -m trilium_hwr pages --model m.int8.onnx --iamondb ./data/graves-split --ci --out pages-beam.json \
+        --decoder beam --lexicon ./data/lexicon-en-50k.tsv --beam-width 8 --lm-weight 0.35 --word-bonus 3 --oov-penalty 2.5
+
+It prints the known-lines CER and, for each late-stroke share (`--late`, default 0,0.02,0.05) and line
+spacing (`--pitch`, default 1.0,1.25,1.5), each grouping's page CER, search hit-rate and pages split
+right; `--ci` adds the first grouping (robust) minus each other one with a paired 95% interval, and
+`--out` keeps per-page counts. The search hit-rate on whole pages is new in this command and not
+measured yet.
   Both cases are in tests/test_lines_order.py.
 
 ## Layout
@@ -197,6 +212,8 @@ points greedy and -1.34 [-2.29, -0.63] with the word list as written; -5.24 [-7.
 - `trilium_hwr/tune.py` — `decode-tune` (v0.38.0): picks the decoder's weights and beam width on a validation part, never test.
 - `trilium_hwr/dataset.py` — lines -> examples, padded batches grouped by length.
 - `trilium_hwr/recognise.py` — a whole note -> its lines -> the text that would be stored for search.
+- `trilium_hwr/pages.py` — `pages` (v0.44.0): the page test (each form as one page, line groupings x
+  spacing x simulated late strokes; page CER, hit-rate, pages split right, known-lines CER).
 - `trilium_hwr/onnx_model.py` — run any CTC recogniser exported to ONNX (contract in the file),
   int8 quantisation (constant-folded first, so the LSTM weights really become int8: ~4.3 MB fp32
   -> ~1.0 MB int8 for the recogniser), size + latency benchmark.

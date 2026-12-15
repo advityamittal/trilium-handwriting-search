@@ -278,18 +278,20 @@ def write_note_fixtures(recogniser, line_items, notes: list[tuple[str, str]], ou
     lines = []
     for it in line_items:
         x = line_features(it.strokes, step=recogniser.step)
+        text, conf, frames = recogniser.recognise_line_with_confidence(it.strokes)
         lines.append({"id": it.id, "strokes": [[list(p) for p in s.points] for s in it.strokes], "n": int(len(x)),
-                      "feat_sha256": _features_sha256(x), "py": recogniser.recognise_line(it.strokes)})
+                      "feat_sha256": _features_sha256(x), "py": text, "conf": conf, "frames": frames})
     lines_path = out_dir / "lines.fixture.json"
     lines_path.write_text(json.dumps({"format": LINES_FORMAT, **head, "lines": lines}), encoding="utf-8")
     note_rows = []
     for title, content in notes:
         pen = parse_ink(content).pen_strokes()
         index = {id(s): j for j, s in enumerate(pen)}
-        row = {"title": title, "content": content, "strokes": len(pen), "groups": {}, "py": {}}
+        row = {"title": title, "content": content, "strokes": len(pen), "groups": {}, "py": {}, "conf": {}}
         for name, group in GROUPINGS.items():
             row["groups"][name] = [[index[id(s)] for s in line.strokes] for line in group(pen)]
-            row["py"][name] = recognise_note(content, recogniser, title, group=group).text
+            note = recognise_note(content, recogniser, title, group=group)
+            row["py"][name], row["conf"][name] = note.text, note.confidence
         note_rows.append(row)
     notes_path = out_dir / "notes.fixture.json"
     notes_path.write_text(json.dumps({"format": NOTES_FORMAT, **head, "groupings": list(GROUPINGS),

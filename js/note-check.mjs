@@ -6,10 +6,11 @@
 // For every note in notes.fixture.json and every grouping (robust = the default, order, geometric):
 // note.mjs's lines (stroke indices, in the order each line's strokes are read) against lines.py's, and
 // recogniseNote's text (with recognise.mjs on onnxruntime-node, or onnxruntime-web with --web) against
-// recognise_note's. Exit 0 = ALL MATCH, 1 = MISMATCH, 2 = bad folder.
+// recognise_note's. Exit 0 = ALL MATCH, 1 = MISMATCH, 2 = bad folder. For fixtures that have it (v0.46.0+),
+// also each note's confidence against Python's (printed, not part of ALL MATCH; see e2e-check.mjs).
 import { performance } from "node:perf_hooks";
 import { openFixture } from "./fixture-recogniser.mjs";
-import { GROUPINGS, parseInk, penStrokes, recogniseNote } from "./note.mjs";
+import { CONFIDENCE_TOLERANCE, GROUPINGS, confidenceDiff, parseInk, penStrokes, recogniseNote } from "./note.mjs";
 
 const FORMAT = "trilium-hwr-js-notes-fixture/1";
 
@@ -27,7 +28,7 @@ async function main(argv) {
   let ok = true;
   for (const name of fx.groupings) {
     const group = GROUPINGS[name];
-    let groupsSame = 0, textSame = 0, ms = 0, lines = 0;
+    let groupsSame = 0, textSame = 0, ms = 0, lines = 0, confSeen = 0, confClose = 0, confMax = 0;
     const diffs = [];
     for (const note of fx.notes) {
       const pen = penStrokes(parseInk(note.content));
@@ -37,8 +38,14 @@ async function main(argv) {
       else diffs.push({ note: note.title, lines: "differ" });
       lines += got.length;
       const t0 = performance.now();
-      const { text } = await recogniseNote(note.content, rec, { group });
+      const { text, confidence } = await recogniseNote(note.content, rec, { group });
       ms += performance.now() - t0;
+      if (note.conf && name in note.conf) {
+        const d = confidenceDiff(confidence, note.conf[name]);
+        confSeen++;
+        if (d <= CONFIDENCE_TOLERANCE) confClose++;
+        confMax = Math.max(confMax, d);
+      }
       if (text === note.py[name]) textSame++;
       else {   // the first line that differs, not the whole note
         const a = note.py[name].split("\n"), b = text.split("\n");
@@ -48,7 +55,9 @@ async function main(argv) {
       }
     }
     console.log(`${name.padEnd(9)} lines identical: ${groupsSame}/${N} notes (${lines} lines); text identical: ` +
-                `${textSame}/${N} notes; ${N ? (ms / N).toFixed(1) : "0.0"} ms per note`);
+                `${textSame}/${N} notes; ${N ? (ms / N).toFixed(1) : "0.0"} ms per note` +
+                (confSeen ? `; confidence within ${CONFIDENCE_TOLERANCE}: ${confClose}/${confSeen} notes` +
+                 ` (largest difference ${confMax.toExponential(1)})` : ""));
     for (const d of diffs.slice(0, 5)) console.log(`  DIFF ${JSON.stringify(d)}`);
     if (groupsSame !== N || textSame !== N) ok = false;
   }

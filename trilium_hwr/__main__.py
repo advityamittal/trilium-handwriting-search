@@ -1026,7 +1026,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--iamondb", required=True, help="IAM-OnDB root (lineStrokes-all/, ascii-all/)")
     m.add_argument("--splits", help="folder holding IAM-OnDB's task lists (default: the --iamondb folder)")
     m.add_argument("--out", default="runs/mac1", help="new folder for logs, results, models (default runs/mac1)")
-    m.add_argument("--device", default="auto", help="training device: auto (mps if available, else cpu), cpu, mps, cuda")
+    m.add_argument("--device", default="auto", help="training device: auto (mps if available and macOS 15+, else cpu), cpu, mps, cuda")
     m.add_argument("--epochs", type=int, default=50, help="train --epochs (default 50, as train)")
     m.add_argument("--model-module", default="trilium_hwr.model:build", help="train --model-module (default: the recogniser)")
     m.add_argument("--jobs", type=int, default=4, help="eval --jobs")

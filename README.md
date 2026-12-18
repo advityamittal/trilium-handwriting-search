@@ -276,9 +276,9 @@ below runs on it unchanged:
     python -m trilium_hwr run --iamondb ./data/brush-iamondb --stride4 --dry-run   # the steps, and what would be skipped
     python -m trilium_hwr run --iamondb ./data/brush-iamondb --stride4             # then the real thing (hours: training)
 
-On macOS below 15 add `--device cpu` (and use a new `--out`, e.g. `runs/brush1-cpu`): torch 2.15's MPS
-reported "available" on macOS 14.6 but crashed on the first step (2026-12-13); `doctor` says so since
-v0.32.1. Never add `--brush` here: BRUSH's own writers are in training, and `run` refuses it (v0.32.1).
+On macOS below 15 `run` trains on the CPU (since v0.46.2 `--device auto`, the default, picks it there;
+before that, add `--device cpu`): torch 2.15's MPS reported "available" on macOS 14.6 but crashed on the
+first step (2026-12-13); `doctor` says so since v0.32.1. Never add `--brush` here: BRUSH's own writers are in training, and `run` refuses it (v0.32.1).
 If IAM-OnDB's host is fixed, the original command (`--iamondb ./data/iamondb`) still works and IAM-OnDB
 comes back as a second test set.
 
@@ -326,7 +326,7 @@ train on it, `doctor --init`, then `train --init`); it is off by default. `--str
 default, not combined with `--pretrain`) adds, at the very end, a second training of the same recogniser
 at frame stride 4 (`build_stride4`, same data, device and epochs) and scores both trained models with
 `eval --part val1`, so stride 2 vs 4 is chosen on val1 on the same lines (below). `--device auto` picks
-`mps` when PyTorch can use it. The xournalpp-htr steps run with `.venv-xhtr/bin/python` when that
+`mps` when PyTorch can use it and macOS is 15 or newer, otherwise the CPU. The xournalpp-htr steps run with `.venv-xhtr/bin/python` when that
 environment exists (or `--xhtr-python PATH`; below), everything else with the Python that started `run`.
 
 Everything lands in `--out` (default `runs/mac1`): `logs/NN-<step>.log` with each step's full output,

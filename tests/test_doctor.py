@@ -36,8 +36,9 @@ def test_mps_check():
     def torch_with(available, built):
         mps = SimpleNamespace(is_available=lambda: available, is_built=lambda: built)
         return lambda name: SimpleNamespace(backends=SimpleNamespace(mps=mps))
-    assert doctor.check_mps(torch_with(True, True)).status == "OK"
-    c = doctor.check_mps(torch_with(False, False))
+    linux = lambda: "Linux"  # noqa: E731 -- not the machine running the test: on macOS below 15 "available" is a NOTE
+    assert doctor.check_mps(torch_with(True, True), system=linux).status == "OK"
+    c = doctor.check_mps(torch_with(False, False), system=linux)
     assert c.status == "NOTE" and "built without it" in c.detail and "--device cpu" in c.detail
     assert doctor.check_mps(importer_without("torch")) is None
 
@@ -51,6 +52,20 @@ def test_mps_on_macos_below_15_says_use_the_cpu():
     assert c.status == "NOTE" and "crashed" in c.detail and c.fix.startswith("add --device cpu")
     assert doctor.check_mps(torch, system=darwin, mac_ver=lambda: ("15.1", ("", "", ""), "arm64")).status == "OK"
     assert doctor.check_mps(torch, system=lambda: "Linux", mac_ver=lambda: ("", ("", "", ""), "")).status == "OK"
+
+
+def test_macos_too_old_for_mps():
+    darwin = lambda: "Darwin"  # noqa: E731
+
+    def mac(release):
+        return lambda: (release, ("", "", ""), "arm64")
+    assert doctor.macos_too_old_for_mps(darwin, mac("14.6")) == "14.6"
+    assert doctor.macos_too_old_for_mps(darwin, mac("")) == "?"
+    assert doctor.macos_too_old_for_mps(darwin, mac("15.0")) is None
+    assert doctor.macos_too_old_for_mps(lambda: "Linux", mac("")) is None
+    mps = SimpleNamespace(is_available=lambda: True, is_built=lambda: True)
+    torch = lambda name: SimpleNamespace(backends=SimpleNamespace(mps=mps))  # noqa: E731
+    assert "--device auto` already picks the CPU" in doctor.check_mps(torch, system=darwin, mac_ver=mac("14.6")).fix
 
 
 def test_tesseract_missing_without_english_data_and_ready(tmp_path):
@@ -123,11 +138,12 @@ def test_task_lists_under_other_names_are_listed(tmp_path):
     tasks.mkdir()
     (tasks / "trainset.txt").write_text("a01-000u\n")
     (tasks / "testset_f.txt").write_text("a01-000u\n")
-    (tasks / "TestSet_V.TXT").write_text("x\n")
+    # differs from testset_v.txt by more than case, so a case-insensitive filesystem (macOS) doesn't find it either
+    (tasks / "TestSet-V.TXT").write_text("x\n")
     _, lists = doctor.check_iamondb(tmp_path, tasks)
     assert lists.status == "NOTE"  # train and test exist: the eval can run, the val lists can't
     assert "not in" in lists.detail and "testset_v.txt, testset_t.txt" in lists.detail
-    assert "TestSet_V.TXT" in lists.detail and "OFFICIAL_SPLIT_FILES" in lists.fix
+    assert "TestSet-V.TXT" in lists.detail and "OFFICIAL_SPLIT_FILES" in lists.fix
 
 
 def test_native_set(tmp_path):

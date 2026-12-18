@@ -198,6 +198,19 @@ class ArgvRunner(FakeRunner):
         return super().__call__(step, log)
 
 
+def test_auto_device_is_the_cpu_on_macos_below_15(monkeypatch):
+    """v0.46.2: on macOS 14.6 `run` picked mps (reported available), and device-check stopped on the crash."""
+    torch = pytest.importorskip("torch")
+    import platform
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "mac_ver", lambda: ("14.6", ("", "", ""), "arm64"))
+    assert macrun.Have.detect("auto").device == "cpu"
+    monkeypatch.setattr(platform, "mac_ver", lambda: ("15.2", ("", "", ""), "arm64"))
+    assert macrun.Have.detect("auto").device == "mps"
+    assert macrun.Have.detect("cpu").device == "cpu"
+
+
 def test_resume_passes_train_resume_so_training_continues_from_its_last_epoch(tmp_path, capsys):
     # v0.27.0: a stop inside train used to restart training from epoch 1
     a = args(tmp_path, pretrain=True)

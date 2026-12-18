@@ -118,6 +118,9 @@ def cmd_native_check(args) -> int:
 
 
 def cmd_eval(args) -> int:
+    if getattr(args, "novel_text_only", False) and not args.iamondb:   # a flag mistake: say so before loading anything
+        print("--novel-text-only needs --iamondb (the train part's texts come from its task lists)")
+        return 2
     try:
         if args.iamondb:
             if not args.splits:
@@ -144,9 +147,6 @@ def cmd_eval(args) -> int:
     charset = getattr(rec, "charset", None)
     seen = None
     if getattr(args, "novel_text_only", False):
-        if not args.iamondb:
-            print("--novel-text-only needs --iamondb (the train part's texts come from its task lists)")
-            return 2
         try:
             seen = evaluate.part_texts(Path(args.iamondb), Path(args.splits), "train")
         except (evaluate.DataError, FileNotFoundError) as e:

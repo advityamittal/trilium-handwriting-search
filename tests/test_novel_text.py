@@ -80,6 +80,21 @@ def test_eval_needs_iamondb_for_the_subset(tmp_path, capsys):
     assert "--novel-text-only needs --iamondb" in capsys.readouterr().out
 
 
+def test_eval_flag_mistake_is_reported_before_any_recogniser_is_loaded(tmp_path, capsys, monkeypatch):
+    # The check above failed on a machine without tesseract: the default recogniser was looked up first.
+    import trilium_hwr.__main__ as cli
+
+    def no_recogniser(args):
+        raise AssertionError("recogniser loaded before the flags were checked")
+
+    monkeypatch.setattr(cli, "_recogniser", no_recogniser)
+    make_brush(tmp_path / "b", writers=("0",), per_writer=1)
+    assert main(["eval", "--brush", str(tmp_path / "b"), "--novel-text-only"]) == 2
+    assert "--novel-text-only needs --iamondb" in capsys.readouterr().out
+    assert main(["eval", "--brush", str(tmp_path / "b"), "--novel-text-only", "--model", "nope.onnx"]) == 2
+    assert "--novel-text-only needs --iamondb" in capsys.readouterr().out
+
+
 def test_converted_brush_train_texts_and_the_mac_run_flags(tmp_path):
     make_brush(tmp_path / "b", writers=tuple(str(i) for i in range(10)), per_writer=3)
     out = tmp_path / "o"

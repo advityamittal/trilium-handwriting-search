@@ -115,6 +115,19 @@ def check_packages(importer=importlib.import_module) -> list[Check]:
 MPS_MIN_MACOS = (15,)
 
 
+def macos_too_old_for_mps(system=platform.system, mac_ver=platform.mac_ver) -> str | None:
+    """This Mac's macOS release when it is below MPS_MIN_MACOS, else None (also on Linux and Windows).
+    `doctor` warns about it; `--device auto` uses the CPU there (v0.46.2)."""
+    if system() != "Darwin":
+        return None
+    release = mac_ver()[0] or "?"
+    try:
+        ver = tuple(int(x) for x in release.split(".")[:2])
+    except ValueError:
+        ver = (0,)
+    return release if ver < MPS_MIN_MACOS else None
+
+
 def check_mps(importer=importlib.import_module, system=platform.system, mac_ver=platform.mac_ver) -> Check | None:
     """Training on Apple silicon needs a PyTorch build with MPS; None when PyTorch isn't installed."""
     try:
@@ -123,17 +136,13 @@ def check_mps(importer=importlib.import_module, system=platform.system, mac_ver=
         return None
     try:
         if torch.backends.mps.is_available():
-            if system() == "Darwin":
-                release = mac_ver()[0] or "?"
-                try:
-                    ver = tuple(int(x) for x in release.split(".")[:2])
-                except ValueError:
-                    ver = (0,)
-                if ver < MPS_MIN_MACOS:
-                    return Check("NOTE", "torch device mps",
-                                 f"reported available, but torch 2.15's MPS crashed on macOS 14.6 (2026-12-13) and this is "
-                                 f"macOS {release}; train on the CPU (~7 min/epoch on an M3 with BRUSH)",
-                                 "add --device cpu to `run` (device-check would stop on the crash anyway)")
+            release = macos_too_old_for_mps(system, mac_ver)
+            if release is not None:
+                return Check("NOTE", "torch device mps",
+                             f"reported available, but torch 2.15's MPS crashed on macOS 14.6 (2026-12-13) and this is "
+                             f"macOS {release}; train on the CPU (~7 min/epoch on an M3 with BRUSH)",
+                             "add --device cpu to `run` (device-check would stop on the crash anyway); "
+                             "`--device auto` already picks the CPU here")
             return Check("OK", "torch device mps", "available (train --device mps)")
         built = torch.backends.mps.is_built()
     except Exception:

@@ -58,9 +58,8 @@ def test_compare_reports_exact_agreement_for_the_same_device():
     assert m.rnn_impl == "padded"                # the caller's model is untouched
 
 
-def test_auto_picks_mps_only_when_available():
-    want = "mps" if torch.backends.mps.is_available() else "cpu"
-    assert devicecheck.resolve_device(torch, "auto") == want
+def test_a_named_device_is_used_as_given():
+    # `auto` is tested with a stand-in for PyTorch in test_device_auto.py (runs without PyTorch)
     assert devicecheck.resolve_device(torch, "cpu") == "cpu"
 
 

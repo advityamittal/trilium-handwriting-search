@@ -25,6 +25,7 @@ Nothing here measures recognition quality.
 from __future__ import annotations
 
 import copy
+import platform
 import statistics
 import time
 from pathlib import Path
@@ -38,13 +39,19 @@ GRAD_RTOL = 1e-2      # per parameter: max |g_dev - g_cpu| / max |g_cpu|
 REFERENCE_LINES = 8   # the CPU packed reference is slow (no fused kernel); a few lines are enough
 
 
-def resolve_device(torch, device: str) -> str:
+def resolve_device(torch, device: str, system=None, mac_ver=None) -> str:
+    """`auto`: mps when PyTorch can use it, except on macOS below 15, where torch 2.15's MPS reported
+    "available" and then crashed (doctor.MPS_MIN_MACOS; v0.46.2). Any other value is used as given."""
     if device != "auto":
         return device
+    from .doctor import macos_too_old_for_mps
     try:
-        return "mps" if torch.backends.mps.is_available() else "cpu"
+        if torch.backends.mps.is_available() and macos_too_old_for_mps(system or platform.system,
+                                                                       mac_ver or platform.mac_ver) is None:
+            return "mps"
     except Exception:
-        return "cpu"
+        pass
+    return "cpu"
 
 
 def _sync(torch, device: str) -> None:
@@ -248,7 +255,7 @@ def cmd_device_check(args) -> int:
 def add_parser(sub) -> None:
     d = sub.add_parser("device-check", help="does training work on this device (mps/cpu), same numbers as the CPU, "
                                             "and how long per epoch? (~1 min; needs requirements-train.txt)")
-    d.add_argument("--device", default="auto", help="auto (mps if available, else cpu), cpu, mps, cuda")
+    d.add_argument("--device", default="auto", help="auto (mps if available and macOS 15+, else cpu), cpu, mps, cuda")
     d.add_argument("--iamondb", help="IAM-OnDB root: time real training batches and estimate an epoch")
     d.add_argument("--splits", help="folder holding IAM-OnDB's task lists (default: the --iamondb folder)")
     d.add_argument("--model-module", default="trilium_hwr.model:build", help="as train (default: the recogniser)")

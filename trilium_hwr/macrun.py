@@ -115,7 +115,8 @@ class Have:
             if torch:
                 try:
                     import torch as t
-                    device = "mps" if t.backends.mps.is_available() else "cpu"
+                    from .devicecheck import resolve_device
+                    device = resolve_device(t, "auto")   # v0.46.2: the CPU on macOS below 15
                 except Exception:
                     pass
         if xhtr_python is None and venv_python(XHTR_VENV).exists():

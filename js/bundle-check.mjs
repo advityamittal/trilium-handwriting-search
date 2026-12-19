@@ -14,7 +14,7 @@
 //    /proc/self/maps to show which libonnxruntime file the process really mapped.
 // 3. --sherpa: Trilium desktop already loads sherpa-onnx-node (local meeting transcription), which
 //    carries its own onnxruntime. Run step 2 twice more with sherpa-onnx-node loaded before and
-//    after onnxruntime-node in the same process (npm i --no-save sherpa-onnx-node@2.0.3 first).
+//    after onnxruntime-node in the same process (npm i --no-save sherpa-onnx-node@2.0.4 first).
 //
 // Why these files (read 2026-12-11 from onnxruntime-node 1.31.1's binaries with readelf, llvm-objdump
 // and pefile): the binding's only onnxruntime dependency is libonnxruntime.so.1 (Linux, DT_NEEDED,
@@ -193,7 +193,7 @@ async function main() {
     if (args.sherpa) {
       let sherpaOk = true;
       try { pkgRoot('sherpa-onnx-node'); } catch { sherpaOk = false; }
-      if (!sherpaOk) { console.log('NOTE --sherpa: sherpa-onnx-node not installed (cd js && npm i --no-save sherpa-onnx-node@2.0.3); skipped'); ok = false; }
+      if (!sherpaOk) { console.log('NOTE --sherpa: sherpa-onnx-node not installed (cd js && npm i --no-save sherpa-onnx-node@2.0.4); skipped'); ok = false; }
       else runs.push(['sherpa-onnx-node loaded first', here, 'before'], ['sherpa-onnx-node loaded after', here, 'after']);
     }
     for (const [label, from, when] of runs) {

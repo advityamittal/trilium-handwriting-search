@@ -7,11 +7,42 @@ note at a time is fine. Short on time: blocks 1, 6, 7 and 8 (about 15 minutes) a
 sentences, lists and corrections.
 
 ## What you need
-Trilium 0.108.0 or newer and a pen: a tablet with a stylus, or a touchscreen laptop. A mouse or
-trackpad gives handwriting nobody writes, so don't use one for this set.
+Trilium 0.108.0 or newer and something you really write with: a tablet with a stylus, a
+touchscreen laptop, or a finger on a phone (below). A mouse or trackpad gives handwriting nobody
+writes, so don't use one for this set.
+
+## Writing with a finger on a phone
+On an iPhone, Trilium's mobile web view in Safari is enough. The phone needs a Trilium it can
+reach over the Wi-Fi, and the desktop app on your computer can be that server, so nothing else
+has to be installed:
+1. In the desktop app (0.108.0 or newer): Options -> Security -> turn on **Allow web and network
+   access**, then restart the app. If you have no password yet, set one under Options -> Password
+   & Auth: the phone's browser logs in with it. (A separate Trilium server works too; use its
+   address instead.)
+2. On the phone, on the same Wi-Fi, open `http://<computer's address>:37840/login` in Safari and
+   log in (on a Mac the address is under System Settings -> Wi-Fi -> Details). A phone gets the
+   mobile view by itself; add `?mobile` to the address if it doesn't. If the page doesn't load,
+   the computer's firewall is probably blocking Trilium: let it accept incoming connections.
+3. Open a handwriting note, then the toolbar's ⋮ menu, and turn on **Finger drawing** (the menu
+   shows it on touch screens). It's off by default and set per device, so until it's on, a finger
+   only scrolls. With it on, one finger writes and two fingers scroll and zoom.
+4. Lift your finger as soon as a stroke is done. Holding still for about half a second at the end
+   of a stroke turns it into a clean shape (a round "o" can become a perfect circle), which isn't
+   handwriting. A quick tap with two fingers undoes the last change, and in 0.108.x that can't be
+   switched off (later versions add a setting), so keep a resting hand off the screen.
+5. Write the rows at whatever size is comfortable; turning the phone sideways gives longer rows.
+   Size doesn't matter: line splitting and the recogniser measure everything against the height of
+   the writing itself, and pressure (which Trilium makes up for a finger) isn't used at all
+   (tests/test_finger_ink.py).
+6. Export from the desktop app on the computer (step 7 below): the notes written on the phone are
+   already in it. Turn network access off again afterwards if you don't need it.
+
+Finger writing is still real touch writing, but it isn't pen writing: report it as finger ink on a
+phone, and don't mix it with pen ink in one total.
 
 ## Steps
-1. In Trilium, make a parent note called `hwr-set`.
+1. In Trilium, make a parent note called `hwr-set`. (Make the notes wherever is easiest; on a phone,
+   write them there.)
 2. Under it, make a handwriting note titled `hwr-set-01`. Write block 1 of
    `native_sentences.txt`: one sentence per row, in order, top to bottom, in your normal
    handwriting. Leave a clear gap between rows. Don't draw anything else on the page.

@@ -1,7 +1,7 @@
 """js/bundle-check.mjs: how much onnxruntime-node adds to a Trilium build once trimmed to one
 platform, and whether the trimmed copy still runs the exported model with the same answers.
 The trim-rule test needs only `node`; the runtime tests need js/node_modules (cd js && npm ci);
-the coexistence test also needs `npm i --no-save sherpa-onnx-node@2.0.3`. Elsewhere they skip."""
+the coexistence test also needs `npm i --no-save sherpa-onnx-node@2.0.4`. Elsewhere they skip."""
 import json
 import shutil
 import subprocess
@@ -21,7 +21,7 @@ HAS_RT = NODE is not None and (NM / "onnxruntime-node").exists() and (NM / "onnx
 needs_node = pytest.mark.skipif(NODE is None, reason="node not available")
 needs_rt = pytest.mark.skipif(not HAS_RT, reason="node + js/node_modules (cd js && npm ci) not available")
 needs_sherpa = pytest.mark.skipif(not (HAS_RT and (NM / "sherpa-onnx-node").exists()),
-                                  reason="sherpa-onnx-node not installed (cd js && npm i --no-save sherpa-onnx-node@2.0.3)")
+                                  reason="sherpa-onnx-node not installed (cd js && npm i --no-save sherpa-onnx-node@2.0.4)")
 
 
 def _run(*args):

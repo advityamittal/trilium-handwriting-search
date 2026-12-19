@@ -86,6 +86,7 @@ Full experiment history and dataset tools: [docs/research-log.md](docs/research-
 pip install -r requirements-dev.txt
 python -m pytest -q
 (cd js && npm ci)   # optional: JS checks
+(cd js && npm i --no-save sherpa-onnx-node@2.0.4)   # optional: the sherpa-onnx-node coexistence test
 ```
 
 ## AI disclosure

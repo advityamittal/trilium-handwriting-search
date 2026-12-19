@@ -601,7 +601,7 @@ build already copies native packages one by one and trims them to the target pla
 what survives that kind of trim, and whether the trimmed copy still works:
 
     cd js && npm ci && node bundle-check.mjs ../js-check            # the js-fixture folder from above
-    npm i --no-save sherpa-onnx-node@2.0.3 && node bundle-check.mjs ../js-check --sherpa   # optional
+    npm i --no-save sherpa-onnx-node@2.0.4 && node bundle-check.mjs ../js-check --sherpa   # optional
 
 It keeps, per platform, the N-API binding and the one runtime library the binding links
 (Linux `libonnxruntime.so.1`, macOS `libonnxruntime.1.dylib`, Windows `onnxruntime.dll`), plus
@@ -789,7 +789,7 @@ Dr. A. V. Hershey while working at the U. S. National Bureau of Standards.
     pip install -r requirements-dev.txt
     python -m pytest -q          # the training tests also need: pip install -r requirements-train.txt
     (cd js && npm ci)            # optional: then the JavaScript tests run too (need Node 18+; a few need only Node)
-    (cd js && npm i --no-save sherpa-onnx-node@2.0.3)   # optional: the test with sherpa-onnx-node in the same process
+    (cd js && npm i --no-save sherpa-onnx-node@2.0.4)   # optional: the test with sherpa-onnx-node in the same process
 
 ## Licence
 MIT (this repository). Trilium itself is AGPL-3.0; code proposed upstream will follow its licence.

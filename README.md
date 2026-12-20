@@ -89,6 +89,8 @@ python -m pytest -q
 (cd js && npm i --no-save sherpa-onnx-node@2.0.4)   # optional: the sherpa-onnx-node coexistence test
 ```
 
+CI (GitHub Actions, Ubuntu 24.04) runs these on every push to main and every PR, with Tesseract and the JS checks; tests that need PyTorch or sherpa-onnx-node skip there.
+
 ## AI disclosure
 
 Built with help from Claude.

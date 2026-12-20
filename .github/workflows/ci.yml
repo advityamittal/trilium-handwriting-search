@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Everything except the tests that need PyTorch (pip install -r requirements-train.txt);
+    # those skip here. Pinned to 24.04, not ubuntu-latest (moving to 26.04): the Tesseract
+    # baseline tests check exact output, checked against 24.04's tesseract-ocr 5.3.4.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
+      - run: pip install -r requirements-dev.txt -r requirements-decode.txt
+      - run: npm ci
+        working-directory: js
+      - run: python -m pytest -q

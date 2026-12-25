@@ -22,6 +22,7 @@ Upstream discussion: [TriliumNext/Trilium#13102](https://github.com/TriliumNext/
 Caveats:
 - Not state of the art. Carbune et al. (2020) report 4.0–5.9% on a different, larger IAM-OnDB split.
 - xournalpp-htr was trained on IAM-OnDB, so it has likely seen these writers.
+- Lists get merged: with one word per row, the default grouping split only 16 of 352 pages (built from held-out BRUSH writers' lines) into the right lines. `--grouping geometric` copes better when rows don't touch.
 - Not yet tested on ink written in Trilium ([docs/native-set.md](docs/native-set.md)).
 - Weights aren't published (training data is non-commercial only).
 
@@ -33,6 +34,7 @@ note ink JSON -> strokes -> lines -> features -> BiLSTM-CTC (ONNX) -> decode (+ 
 
 - **Model:** conv + 3× BiLSTM (128) + CTC, ~1 M params. 1.05 MB int8, ~3 ms per line.
 - **Lines:** grouped by writing order and position; late additions go back on the right line (21/21 test pages split correctly).
+- **Confidence:** every line and note gets a score. On the test lines, lower scores do go with worse lines (Spearman −0.60 [−0.72, −0.47]), and the lowest-scoring 10% hold 34% of all character errors. It ranks lines; it isn't "% correct".
 - **Word list:** optional 50k-word English beam search. Off by default.
 - **Python + JavaScript:** same output in both (458/458 lines).
 - **Training data:** BRUSH + IAM-OnDB, split by writer.

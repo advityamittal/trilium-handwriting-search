@@ -38,11 +38,13 @@ means nothing (for example ink merged from elsewhere): a stroke joins the line i
 vertically, if that overlap is at least `min_overlap` of the stroke's own height; small marks join
 the nearest line within `attach_distance` line-heights.
 
-Known limits, seen on hand-made and synthetic ink (not measured on real handwriting): a line
-narrower than `back` x T can't start a seed and a piece of at most `orphan_strokes` strokes is
-folded into a neighbour, so very short lines (a word or two per line, as in a list) can end up
-joined with the line next to them; `group_lines_geometric` handles such notes when the rows don't
-touch.
+Known limits: a line narrower than `back` x T can't start a seed and a piece of at most
+`orphan_strokes` strokes is folded into a neighbour, so very short lines (a word or two per line, as
+in a list) can end up joined with the line next to them; `group_lines_geometric` handles such notes
+when the rows don't touch. Measured 2026-12-25 on 352 eight-row pages built from held-out BRUSH
+writers' lines: one word per row, 16 pages split right at every pitch (1.0 / 1.25 / 1.5); two words,
+76; full rows, 349. A candidate fix reached 172 / 287 / 312 on one-word rows but missed its pre-
+registered bar (half the pages at pitch 1.0), so the default is unchanged.
 """
 from __future__ import annotations
 

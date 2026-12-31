@@ -12,16 +12,21 @@ Upstream discussion: [TriliumNext/Trilium#13102](https://github.com/TriliumNext/
 
 | recogniser | CER | search hit-rate |
 |---|---|---|
-| **this model + word list** | **5.9%** [4.2, 8.5] | **81.7%** [73.6, 88.0] |
+| this model + word list | 5.9% [4.2, 8.5] | 81.7% [73.6, 88.0] |
 | this model | 7.0% | 71.9% |
+| qwen2.5vl:3b via Ollama (`--baseline vlm-line`) | 7.3% [5.4, 9.5] | 87.1% [82.8, 91.0] |
 | [xournalpp-htr](https://github.com/PellelNitram/xournalpp_htr) | 14.6% | 71.4% |
 | Tesseract (Trilium today) | 40.8% | 27.7% |
 
 **Search hit-rate:** share of words (4+ letters) per page found in the output.
 
+The vision LLM finds more of the words than this model (paired by writer: 5.4 points more [1.3, 10.7]); on characters there's no clear difference. This model is ~1 MB (plus the word list) instead of 3.2 GB, and much faster: median 0.009 s per line (Python, with the word list) vs 13.0 s for the LLM on an M3 laptop. That laptop was in Low Power Mode for the LLM run, so 13 s is on the slow side.
+
 Caveats:
 - Not state of the art. Carbune et al. (2020) report 4.0–5.9% on a different, larger IAM-OnDB split.
 - xournalpp-htr was trained on IAM-OnDB, so it has likely seen these writers.
+- The vision LLM's training data isn't published, so it may have seen IAM handwriting or these texts. One small model, one prompt, not tuned.
+- Both tests are English, written with a stylus.
 - Lists get merged: with one word per row, the default grouping split only 16 of 352 pages (built from held-out BRUSH writers' lines) into the right lines. `--grouping geometric` copes better when rows don't touch.
 - Not yet tested on ink written in Trilium ([docs/native-set.md](docs/native-set.md)).
 - Weights aren't published (training data is non-commercial only).

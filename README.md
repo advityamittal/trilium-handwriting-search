@@ -47,6 +47,7 @@ Python 3.11+.
 pip install -r requirements.txt -r requirements-onnx.txt
 python -m trilium_hwr recognise my-export.zip --model model.int8.onnx
 python -m trilium_hwr recognise my-export.zip          # Tesseract baseline
+python -m trilium_hwr recognise my-export.zip --baseline vlm-line   # a vision LLM via a local Ollama (default qwen2.5vl:3b)
 ```
 
 No model? Generate font ink and train a toy one (not real handwriting, pipeline check only):

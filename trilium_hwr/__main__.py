@@ -7,6 +7,7 @@
   python -m trilium_hwr eval --baseline tesseract-line --native hwr-set.zip
   python -m trilium_hwr eval --baseline tesseract-page --iamondb ./data/iamondb --splits DIR --part test
   .venv-xhtr/bin/python -m trilium_hwr eval --baseline xournalpp-htr --native hwr-set.zip   (own environment: requirements-xhtr.txt)
+  python -m trilium_hwr eval --baseline vlm-line --iamondb ./data/iamondb --splits DIR --part test   (Ollama running locally)
   python -m trilium_hwr eval --model models/run1/model.onnx --brush ./data/brush   (held-out: other writers, stylus tablet)
   python -m trilium_hwr make-lexicon --out ./data/lexicon-en-50k.tsv   (general English word list; requirements-decode.txt)
   python -m trilium_hwr decode-tune --model m.onnx --iamondb ./data/mix1 --lexicon ./data/lexicon-en-50k.tsv   (validation only)
@@ -357,11 +358,13 @@ def _recogniser(args):
         kwargs = {"line_pt": args.xhtr_line_pt, "exact": args.xhtr_exact}
         if args.xhtr_pipeline:
             kwargs["pipeline"] = args.xhtr_pipeline
+    elif args.baseline == "vlm-line":
+        kwargs = {"model": args.vlm_model, "url": args.vlm_url, "height": args.vlm_height}
     return get_baseline(args.baseline, **kwargs)
 
 
 def _add_baseline_flags(p) -> None:
-    from .baselines import XHTR_LINE_PT
+    from .baselines import VLM_MODEL, VLM_URL, XHTR_LINE_PT
     p.add_argument("--tesseract", help="path to the tesseract binary")
     p.add_argument("--xhtr-line-pt", type=float, default=XHTR_LINE_PT,
                    help=f"xournalpp-htr: scale each line to this height in points (default {XHTR_LINE_PT:g})")
@@ -369,6 +372,9 @@ def _add_baseline_flags(p) -> None:
                    help="xournalpp-htr: run their own compute_predictions per line (slow; same models)")
     p.add_argument("--xhtr-pipeline", help="xournalpp-htr: another of their pipelines (default: online detector + "
                                            "SimpleHTR-OnDB + beam search with word list)")
+    p.add_argument("--vlm-model", default=VLM_MODEL, help=f"vlm-line: an Ollama vision model (default {VLM_MODEL})")
+    p.add_argument("--vlm-url", default=VLM_URL, help=f"vlm-line: the Ollama server (default {VLM_URL})")
+    p.add_argument("--vlm-height", type=int, default=96, help="vlm-line: draw each line this many px tall (default 96)")
 
 
 def cmd_recognise(args) -> int:
@@ -824,7 +830,8 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--part", default="test", help="which listed part (default: test)")
     e.add_argument("--baseline", default="tesseract-line",
                    help="tesseract-line (default; one line at a time), tesseract-page (whole form/note) or "
-                        "xournalpp-htr (Xournal++'s handwriting recognition; in its own environment, see requirements-xhtr.txt)")
+                        "xournalpp-htr (Xournal++'s handwriting recognition; in its own environment, see requirements-xhtr.txt) "
+                        "or vlm-line (a vision-language model in a local Ollama server)")
     e.add_argument("--model", help="an ONNX CTC model instead of a baseline (its .charset.json beside it)")
     _add_baseline_flags(e)
     e.add_argument("--decoder", choices=("greedy", "beam"), default="greedy",

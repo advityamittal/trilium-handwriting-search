@@ -14,20 +14,27 @@ output is one text per page, so it gets the search hit-rate like for like with o
 `xournalpp-htr` (v0.13.0) is the handwriting recognition that ships for Xournal++, run on the same
 lines: see XournalppHtrLine. It is optional (GPL-2.0, installed separately, not part of this repo).
 
+`vlm-line` (v0.47.0) asks a vision-language model, served locally by Ollama, to read each line
+drawn as an image: see VlmLine.
+
 Every recogniser describes itself (versions, settings) so a printed result says exactly what ran.
 Line recognisers have `recognise_line(strokes)`; page recognisers have `unit = "page"` and
 `recognise_page(lines)`.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -337,7 +344,118 @@ def format_model_files(rows: list[dict]) -> list[str]:
     return lines
 
 
-BASELINES = {"tesseract-line": TesseractLine, "tesseract-page": TesseractPage, "xournalpp-htr": XournalppHtrLine}
+# --- A vision-language model through Ollama (v0.47.0) --------------------------------------------
+
+VLM_MODEL = "qwen2.5vl:3b"
+VLM_URL = "http://localhost:11434"
+VLM_PROMPT = ("The image shows one line of English handwriting. Write out exactly what it says, "
+              "keeping its spelling, capital letters and punctuation. Reply with the text only.")
+VLM_CAVEAT = ("a general vision-language model whose training data is not published: it may have seen "
+              "IAM handwriting or these texts (IAM-OnDB's sentences come from the same corpus as the "
+              "offline IAM set), so on IAM-OnDB this is not known to be a held-out test")
+
+Transport = Callable[[str, str, "dict | None"], dict]
+
+
+def _http(base_url: str, timeout: float) -> Transport:
+    def call(method: str, path: str, body: dict | None) -> dict:
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(base_url.rstrip("/") + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    return call
+
+
+_FENCE_LINE = re.compile(r"^```[\w+-]*$")
+
+
+def clean_vlm_reply(text: str) -> str:
+    """The model's reply -> one line of text: code fences and a "Text:" label dropped, a pair of
+    quotes around the whole reply dropped, lines joined with spaces, whitespace collapsed.
+    A line that is only a fence (``` or ```text) is dropped; a fence glued to the text, as in
+    ```hello world```, is cut off and the text kept."""
+    lines = [l for l in text.strip().splitlines() if not _FENCE_LINE.match(l.strip())]
+    out = " ".join(" ".join(lines).split())
+    out = re.sub(r"^(text|transcription)\s*:\s*", "", out, flags=re.IGNORECASE)
+    if out.startswith("```"):
+        out = out[3:]
+    if out.endswith("```"):
+        out = out[:-3]
+    out = out.strip()
+    for a, b in (('"', '"'), ("'", "'"), ("\u201c", "\u201d"), ("`", "`")):
+        if len(out) >= 2 and out.startswith(a) and out.endswith(b) and a not in out[1:-1] and b not in out[1:-1]:
+            out = out[1:-1].strip()
+            break
+    return out
+
+
+class VlmLine:
+    """A vision-language model reading one text line of ink, drawn as an image the way
+    tesseract-line draws it (taller by default: `height` px, pen `pen_px` px). The model runs in a
+    local Ollama server (ollama.com; `ollama pull <model>` first) and gets the image with a fixed
+    English prompt (VLM_PROMPT), temperature 0 and a fixed seed, so a rerun on the same server and
+    model gives the same text. With the default `--vlm-url` (localhost) nothing leaves the
+    computer; any other URL sends each line image to that server.
+
+    Why it is here: a vision-capable LLM is the obvious alternative to a small stroke model for
+    handwriting search, so it gets measured on the same lines with the same scoring. The default
+    model is a small one that runs on a laptop; `--vlm-model` picks any vision model Ollama has.
+    `describe()` names the model's digest and the Ollama version, so a printed result says exactly
+    what ran.
+    """
+    name = "vlm-line"
+    unit = "line"
+    caveat = VLM_CAVEAT
+
+    def __init__(self, model: str = VLM_MODEL, url: str = VLM_URL, height: int = 96, pen_px: int = 3,
+                 max_tokens: int = 128, timeout: float = 300.0, transport: Transport | None = None):
+        if height < 16:
+            raise ValueError("--vlm-height must be at least 16 px")
+        self.model, self.url, self.height, self.pen_px, self.max_tokens = model, url, height, pen_px, max_tokens
+        self._call = transport or _http(url, timeout)
+        try:
+            tags = self._call("GET", "/api/tags", None)
+        except (urllib.error.URLError, OSError) as e:
+            raise RecogniserUnavailable(
+                f"no Ollama server at {url} ({e}). Install Ollama (ollama.com), start it, then "
+                f"`ollama pull {model}`; or pass --vlm-url") from e
+        names = {m.get("name") for m in tags.get("models", [])} | {m.get("model") for m in tags.get("models", [])}
+        wanted = {model, model if ":" in model else model + ":latest"}
+        if not names & wanted:
+            raise RecogniserUnavailable(f"Ollama at {url} has no model {model!r}: run `ollama pull {model}`")
+        self._digest = next((m.get("digest") for m in tags.get("models", [])
+                             if m.get("name") in wanted or m.get("model") in wanted), None)
+
+    def recognise_line(self, strokes: list[Stroke]) -> str:
+        if not any(s.points for s in strokes):
+            return ""
+        buf = io.BytesIO()
+        render_strokes(strokes, height=self.height, pen_px=self.pen_px).save(buf, "PNG")
+        reply = self._call("POST", "/api/chat", {
+            "model": self.model,
+            "messages": [{"role": "user", "content": VLM_PROMPT,
+                          "images": [base64.b64encode(buf.getvalue()).decode("ascii")]}],
+            "stream": False,
+            "keep_alive": "30m",
+            "options": {"temperature": 0, "seed": 0, "num_predict": self.max_tokens},
+        })
+        return clean_vlm_reply(reply.get("message", {}).get("content", ""))
+
+    def describe(self) -> str:
+        version = "unknown"
+        try:  # describing must never stop a run
+            version = self._call("GET", "/api/version", None).get("version", "unknown")
+        except Exception:
+            pass
+        digest = (self._digest or "unknown")[:12]
+        return (f"{self.name}: {self.model} (digest {digest}) on Ollama {version}, temperature 0, seed 0, "
+                f"render height {self.height}px, pen {self.pen_px}px, prompt sha256 "
+                f"{hashlib.sha256(VLM_PROMPT.encode()).hexdigest()[:12]}")
+
+
+BASELINES = {"tesseract-line": TesseractLine, "tesseract-page": TesseractPage, "xournalpp-htr": XournalppHtrLine,
+             "vlm-line": VlmLine}
 
 
 def get_baseline(name: str, **kwargs) -> Recogniser:
